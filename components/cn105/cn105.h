@@ -72,24 +72,12 @@ namespace esphome {
         PendingWriteKind kind = PendingWriteKind::GENERAL;
         float value = 0.0f;  // remote temperature payload, when applicable
         uint32_t generation = 0;  // wantedSettings/wantedRunStates change token
-    };
-
-    // Exact-model capability manifest. Bits are mirrored by climate.py; keep the
-    // values stable because generated firmware stores them as a uint16_t.
-    enum class ModelCapability : uint16_t {
-        NIGHT_MODE = 1u << 0,
-        BOOST = 1u << 1,
-        SLEEP = 1u << 2,
-        ECO = 1u << 3,
-        AIR_PURIFIER = 1u << 4,
-        ISEE = 1u << 5,
-        AIRFLOW_CONTROL = 1u << 6,
-        TARGET_HUMIDITY = 1u << 7,
-        DUAL_SETPOINT = 1u << 8,
-        HARDWARE_SETTINGS_WRITES = 1u << 9,
+        uint32_t created_ms = 0;  // bounded lifetime: no indefinite blind retry
     };
 
     static constexpr uint8_t MAX_PENDING_WRITES = 4;
+    static constexpr uint32_t PENDING_WRITE_TTL_MS = 5000;
+    static constexpr uint32_t PENDING_WRITE_RETRY_MS = 1000;
 
     void log_info_uint32(const char* tag, const char* msg, uint32_t value, const char* suffix = "");
     void log_debug_uint32(const char* tag, const char* msg, uint32_t value, const char* suffix = "");
@@ -167,9 +155,25 @@ namespace esphome {
         void set_packet_drop_sensor(sensor::Sensor* s) { this->packet_drop_sensor_ = s; }
         void set_retransmission_sensor(sensor::Sensor* s) { this->retransmission_sensor_ = s; }
         void set_connection_sensor(binary_sensor::BinarySensor* s) { this->connection_sensor_ = s; }
+        void set_communication_connected_sensor(binary_sensor::BinarySensor* s) {
+            this->communication_connected_sensor_ = s;
+        }
+        void set_last_status_age_sensor(sensor::Sensor* s) { this->last_status_age_sensor_ = s; }
+        void set_invalid_frame_count_sensor(sensor::Sensor* s) { this->invalid_frame_count_sensor_ = s; }
+        void set_response_timeout_count_sensor(sensor::Sensor* s) {
+            this->response_timeout_count_sensor_ = s;
+        }
+        void set_queue_rejection_count_sensor(sensor::Sensor* s) {
+            this->queue_rejection_count_sensor_ = s;
+        }
         void increment_checksum_errors();
         void increment_packet_drops();
         void increment_retransmissions();
+        void increment_invalid_frames();
+        void increment_response_timeouts();
+        void increment_queue_rejections();
+        void note_status_report();
+        void update_communication_diagnostics();
 
         unsigned long get_complete_cycles() const { return this->nbCompleteCycles_; }
         unsigned long get_total_cycles() const { return this->nbCycles_; }
@@ -177,6 +181,9 @@ namespace esphome {
         uint32_t get_checksum_errors() const { return this->checksum_error_count_; }
         uint32_t get_packet_drops() const { return this->packet_drop_count_; }
         uint32_t get_retransmissions() const { return this->retransmission_count_; }
+        uint32_t get_invalid_frames() const { return this->invalid_frame_count_; }
+        uint32_t get_response_timeouts() const { return this->response_timeout_count_; }
+        uint32_t get_queue_rejections() const { return this->queue_rejection_count_; }
 
         void set_level_shifter_enable_pin(GPIOPin* pin) { this->level_shifter_enable_pin_ = pin; }
         void set_native_five_speed_fan(bool enabled) { this->native_five_speed_fan_ = enabled; }
@@ -258,6 +265,17 @@ namespace esphome {
         uint32_t checksum_error_count_{ 0 };
         uint32_t packet_drop_count_{ 0 };
         uint32_t retransmission_count_{ 0 };
+        binary_sensor::BinarySensor* communication_connected_sensor_{ nullptr };
+        sensor::Sensor* last_status_age_sensor_{ nullptr };
+        sensor::Sensor* invalid_frame_count_sensor_{ nullptr };
+        sensor::Sensor* response_timeout_count_sensor_{ nullptr };
+        sensor::Sensor* queue_rejection_count_sensor_{ nullptr };
+        uint32_t invalid_frame_count_{ 0 };
+        uint32_t response_timeout_count_{ 0 };
+        uint32_t queue_rejection_count_{ 0 };
+        bool has_status_report_{ false };
+        uint32_t last_status_ms_{ 0 };
+        uint32_t last_status_age_publish_ms_{ 0 };
         GPIOPin* level_shifter_enable_pin_{ nullptr };
         bool native_five_speed_fan_{ false };
         bool away_active_{ false };
@@ -357,15 +375,6 @@ namespace esphome {
         void set_error_code_translations(const std::map<uint8_t, std::string>& translations) {
             this->error_code_translations_ = translations;
         }
-        void set_model_capability_manifest(const char* model, const char* source,
-                                           uint16_t supported_mask, uint16_t denied_mask,
-                                           bool strict) {
-            this->model_name_ = model != nullptr ? model : "";
-            this->capability_source_ = source != nullptr ? source : "unconfigured";
-            this->capability_supported_mask_ = supported_mask;
-            this->capability_denied_mask_ = denied_mask;
-            this->strict_capabilities_ = strict;
-        }
         //void set_wifi_connected_state(bool state);
         void setupUART();
         void disconnectUART();
@@ -433,6 +442,7 @@ namespace esphome {
 
         void set_defrost_sensor(binary_sensor::BinarySensor* sensor);
         void set_supported_custom_fan_modes_config(const std::vector<std::string>& modes);
+        void set_supported_presets_config(const std::vector<std::string>& presets);
         bool processPresetChange(const esphome::climate::ClimateCall& call);
         void change_preset_(climate::ClimatePreset preset);
         void controlFan();
@@ -506,7 +516,7 @@ namespace esphome {
     protected:
         // HeatPump object using the underlying Arduino library.
         // same as PolingComponent
-        uint32_t update_interval_;
+        uint32_t update_interval_ = 2000;
 
         climate::ClimateTraits traits_;
 
@@ -571,9 +581,12 @@ namespace esphome {
         bool writePacket(uint8_t* packet, int length, bool checkIsActive = true,
                          PendingWriteKind kind = PendingWriteKind::GENERAL,
                          float value = 0.0f);
+        bool write_packet_now_(uint8_t* packet, int length);
         bool enqueue_pending_write_(const uint8_t* packet, int length, bool checkIsActive,
                                     PendingWriteKind kind, float value);
         bool dequeue_pending_write_(PendingWrite& out);
+        bool requeue_pending_write_(const PendingWrite& entry);
+        void expire_pending_write_(const PendingWrite& entry);
         void finish_write_(PendingWriteKind kind, float value, uint32_t generation);
         void prepareInfoPacket(uint8_t* packet, int length);
         void prepareSetPacket(uint8_t* packet, int length);
@@ -617,11 +630,6 @@ namespace esphome {
         void restorePreBoostState_();
         void createPacket(uint8_t* packet);
         void createInfoPacket(uint8_t* packet, uint8_t code);
-        void log_capability_manifest_() const;
-        void warn_if_capability_denied_(ModelCapability capability, const char* option) const;
-        bool capability_denied_(ModelCapability capability) const {
-            return (this->capability_denied_mask_ & static_cast<uint16_t>(capability)) != 0;
-        }
         heatpumpSettings currentSettings{};
         wantedHeatpumpSettings wantedSettings{};
         heatpumpRunStates currentRunStates{};
@@ -687,11 +695,6 @@ namespace esphome {
 #endif
 
         std::map<uint8_t, std::string> error_code_translations_;
-        std::string model_name_;
-        std::string capability_source_{ "unconfigured" };
-        uint16_t capability_supported_mask_ = 0;
-        uint16_t capability_denied_mask_ = 0;
-        bool strict_capabilities_ = false;
 
         // Connection lifecycle FSM
         DriverState state_ = DriverState::BOOT;

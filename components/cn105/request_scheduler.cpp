@@ -103,6 +103,7 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
                         r.failures++;
                         if (ctx != nullptr) {
                             ctx->increment_packet_drops();
+                            ctx->increment_response_timeouts();
                         }
                         ESP_LOGW(LOG_CYCLE_TAG, "Soft timeout for %s (0x%02X), failures: %d",
                             r.description, r.code, r.failures);

@@ -1,5 +1,6 @@
 
 #include "cn105.h"
+#include <algorithm>
 #ifdef USE_ESP32
 #include <driver/uart.h>
 #include <driver/gpio.h>
@@ -562,5 +563,54 @@ void CN105Climate::increment_retransmissions() {
     this->retransmission_count_++;
     if (this->retransmission_sensor_ != nullptr) {
         this->retransmission_sensor_->publish_state(this->retransmission_count_);
+    }
+}
+
+void CN105Climate::increment_invalid_frames() {
+    this->invalid_frame_count_++;
+    if (this->invalid_frame_count_sensor_ != nullptr) {
+        this->invalid_frame_count_sensor_->publish_state(this->invalid_frame_count_);
+    }
+}
+
+void CN105Climate::increment_response_timeouts() {
+    this->response_timeout_count_++;
+    if (this->response_timeout_count_sensor_ != nullptr) {
+        this->response_timeout_count_sensor_->publish_state(this->response_timeout_count_);
+    }
+}
+
+void CN105Climate::increment_queue_rejections() {
+    this->queue_rejection_count_++;
+    if (this->queue_rejection_count_sensor_ != nullptr) {
+        this->queue_rejection_count_sensor_->publish_state(this->queue_rejection_count_);
+    }
+}
+
+void CN105Climate::note_status_report() {
+    this->has_status_report_ = true;
+    this->last_status_ms_ = CUSTOM_MILLIS;
+    this->update_communication_diagnostics();
+}
+
+void CN105Climate::update_communication_diagnostics() {
+    uint32_t age_s = 0;
+    bool connected = false;
+
+    if (this->has_status_report_) {
+        const uint32_t age_ms = CUSTOM_MILLIS - this->last_status_ms_;
+        age_s = age_ms / 1000U;
+        // Three polling intervals without a 0x06 report is enough to call the
+        // data link stale, independently of the handshake FSM.
+        const uint32_t max_age_ms = std::max<uint32_t>(this->update_interval_ * 3U, 1000U);
+        connected = age_ms <= max_age_ms;
+    }
+
+    publish_binary_if_changed(this->communication_connected_sensor_, connected);
+
+    if (this->last_status_age_sensor_ != nullptr &&
+        (CUSTOM_MILLIS - this->last_status_age_publish_ms_) >= 1000U) {
+        publish_sensor_if_changed(this->last_status_age_sensor_, static_cast<float>(age_s));
+        this->last_status_age_publish_ms_ = CUSTOM_MILLIS;
     }
 }

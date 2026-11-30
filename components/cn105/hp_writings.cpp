@@ -1,5 +1,7 @@
 #include "cn105.h"
 #include <algorithm>  // for std::max
+#include <cmath>
+#include <cstring>
 
 using namespace esphome;
 
@@ -96,11 +98,43 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
                                           PendingWriteKind kind, float value) {
     if (length <= 0 || length > PACKET_LEN) {
         ESP_LOGE(TAG, "Packet length %d is invalid (PACKET_LEN %d), dropping.", length, PACKET_LEN);
+        this->increment_queue_rejections();
         return false;
     }
+
+    uint32_t generation = 0;
+    switch (kind) {
+    case PendingWriteKind::SETTINGS:
+        generation = this->wantedSettings.generation;
+        break;
+    case PendingWriteKind::RUN_STATES:
+        generation = this->wantedRunStates.generation;
+        break;
+    case PendingWriteKind::GENERAL:
+    case PendingWriteKind::REMOTE_TEMP:
+    default:
+        break;
+    }
+
+    // A newer user intent gets a new generation token. Never keep a second
+    // copy of the exact same pending command in the bounded FIFO.
+    for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
+        const PendingWrite& queued = this->pending_writes_[i];
+        if (queued.kind == kind && queued.generation == generation &&
+            queued.length == length && queued.check_is_active == checkIsActive &&
+            std::fabs(queued.value - value) < 0.001f &&
+            std::memcmp(queued.bytes, packet, static_cast<size_t>(length)) == 0) {
+            ESP_LOGD(TAG, "Duplicate deferred %s write already queued; not adding another",
+                     kind == PendingWriteKind::SETTINGS ? "settings" :
+                     kind == PendingWriteKind::RUN_STATES ? "run-state" : "packet");
+            return true;
+        }
+    }
+
     if (this->pending_write_count_ >= MAX_PENDING_WRITES) {
         ESP_LOGE(TAG, "Pending write queue full (%u entries), dropping new packet",
                  static_cast<unsigned>(this->pending_write_count_));
+        this->increment_queue_rejections();
         return false;
     }
 
@@ -111,19 +145,8 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
     entry.check_is_active = checkIsActive;
     entry.kind = kind;
     entry.value = value;
-    switch (kind) {
-    case PendingWriteKind::SETTINGS:
-        entry.generation = this->wantedSettings.generation;
-        break;
-    case PendingWriteKind::RUN_STATES:
-        entry.generation = this->wantedRunStates.generation;
-        break;
-    case PendingWriteKind::GENERAL:
-    case PendingWriteKind::REMOTE_TEMP:
-    default:
-        entry.generation = 0;
-        break;
-    }
+    entry.generation = generation;
+    entry.created_ms = CUSTOM_MILLIS;
     return true;
 }
 
@@ -138,26 +161,75 @@ bool CN105Climate::dequeue_pending_write_(PendingWrite& out) {
     return true;
 }
 
+bool CN105Climate::requeue_pending_write_(const PendingWrite& entry) {
+    if (this->pending_write_count_ >= MAX_PENDING_WRITES) {
+        ESP_LOGE(TAG, "Pending write queue full while restoring a deferred packet");
+        this->increment_queue_rejections();
+        return false;
+    }
+    for (uint8_t i = this->pending_write_count_; i > 0; --i) {
+        this->pending_writes_[i] = this->pending_writes_[i - 1];
+    }
+    this->pending_writes_[0] = entry;
+    ++this->pending_write_count_;
+    return true;
+}
+
+void CN105Climate::expire_pending_write_(const PendingWrite& entry) {
+    ESP_LOGW(TAG, "Deferred %s write expired after %" PRIu32 " ms; restoring reported state (no blind retry)",
+             entry.kind == PendingWriteKind::SETTINGS ? "settings" :
+             entry.kind == PendingWriteKind::RUN_STATES ? "run-state" : "packet",
+             PENDING_WRITE_TTL_MS);
+
+    switch (entry.kind) {
+    case PendingWriteKind::SETTINGS:
+        this->wantedSettings.hasBeenSent = false;
+        if (entry.generation == this->wantedSettings.generation) {
+            this->wantedSettings.resetSettings();
+            this->profile_->apply_received_settings(this->currentSettings);
+            this->publish_state();
+            this->loopCycle.deferCycle();
+        }
+        break;
+    case PendingWriteKind::RUN_STATES:
+        this->wantedRunStates.hasBeenSent = false;
+        if (entry.generation == this->wantedRunStates.generation) {
+            this->wantedRunStates.resetSettings();
+            this->publishWantedRunStatesStateToHA();
+            this->loopCycle.deferCycle();
+        }
+        break;
+    case PendingWriteKind::REMOTE_TEMP:
+    case PendingWriteKind::GENERAL:
+    default:
+        break;
+    }
+}
+
+bool CN105Climate::write_packet_now_(uint8_t* packet, int length) {
+    ESP_LOGD(TAG, "writing packet...");
+    this->hpPacketDebug(packet, length, "WRITE");
+
+    for (int i = 0; i < length; i++) {
+        this->get_hw_serial_()->write_byte((uint8_t)packet[i]);
+    }
+
+    // Prevent sending wantedSettings too soon after writing for example the remote temperature update packet
+    this->lastSend = CUSTOM_MILLIS;
+    return true;
+}
+
 bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
                                PendingWriteKind kind, float value) {
     if (length <= 0 || length > PACKET_LEN) {
         ESP_LOGE(TAG, "Packet length %d is invalid (PACKET_LEN %d), dropping.", length, PACKET_LEN);
+        this->increment_queue_rejections();
         return false;
     }
 
     if ((this->isUARTReady_()) &&
         (this->isHeatpumpConnectionActive() || (!checkIsActive))) {
-
-        ESP_LOGD(TAG, "writing packet...");
-        this->hpPacketDebug(packet, length, "WRITE");
-
-        for (int i = 0; i < length; i++) {
-            this->get_hw_serial_()->write_byte((uint8_t)packet[i]);
-        }
-
-        // Prevent sending wantedSettings too soon after writing for example the remote temperature update packet
-        this->lastSend = CUSTOM_MILLIS;
-        return true;
+        return this->write_packet_now_(packet, length);
     }
 
     ESP_LOGW(TAG, "could not write as asked, because UART is not connected");
@@ -172,7 +244,8 @@ bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
     if (!this->enqueue_pending_write_(packet, length, checkIsActive, kind, value)) {
         return false;
     }
-    this->set_timeout("write", 4000, [this]() { this->try_write_pending_packet(); });
+    this->cancel_timeout("write");
+    this->set_timeout("write", PENDING_WRITE_RETRY_MS, [this]() { this->try_write_pending_packet(); });
     return false;
 }
 
@@ -188,6 +261,7 @@ void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t ge
                      static_cast<unsigned>(generation), static_cast<unsigned>(this->wantedSettings.generation));
             return;
         }
+        this->wantedSettings.hasBeenSent = true;
         this->publishWantedSettingsStateToHA();
         this->wantedSettings.resetSettings();
         this->loopCycle.deferCycle();
@@ -200,6 +274,7 @@ void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t ge
                      static_cast<unsigned>(generation), static_cast<unsigned>(this->wantedRunStates.generation));
             return;
         }
+        this->wantedRunStates.hasBeenSent = true;
         this->publishWantedRunStatesStateToHA();
         this->wantedRunStates.resetSettings();
         this->loopCycle.deferCycle();
@@ -218,31 +293,30 @@ void CN105Climate::try_write_pending_packet() {
     PendingWrite entry{};
     if (!this->dequeue_pending_write_(entry)) return;
 
-    const bool ready = this->isUARTReady_() && (!entry.check_is_active || this->isHeatpumpConnectionActive());
-    if (!ready) {
-        // Put it back at the front so queue order is preserved.
-        for (uint8_t i = this->pending_write_count_; i > 0; --i) {
-            this->pending_writes_[i] = this->pending_writes_[i - 1];
+    if ((CUSTOM_MILLIS - entry.created_ms) >= PENDING_WRITE_TTL_MS) {
+        this->expire_pending_write_(entry);
+    } else {
+        const bool ready = this->isUARTReady_() &&
+            (!entry.check_is_active || this->isHeatpumpConnectionActive());
+        if (!ready) {
+            // Preserve FIFO order, but only until the bounded lifetime ends.
+            this->requeue_pending_write_(entry);
+            if (this->state_ != DriverState::CONNECTING &&
+                (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->update_interval_) {
+                this->reconnectUART();
+            }
+        } else if (this->write_packet_now_(entry.bytes, entry.length)) {
+            this->finish_write_(entry.kind, entry.value, entry.generation);
+        } else {
+            // A failed bus write must not create an endless retry chain.
+            this->expire_pending_write_(entry);
         }
-        this->pending_writes_[0] = entry;
-        ++this->pending_write_count_;
-        if (this->state_ != DriverState::CONNECTING &&
-            (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->update_interval_) {
-            this->reconnectUART();
-        }
-        this->set_timeout("write", 2000, [this]() { this->try_write_pending_packet(); });
-        return;
     }
 
-    // The entry was already removed. If writePacket() fails it re-enqueues the
-    // packet itself, avoiding re-queue recursion from this retry path.
-    const bool written = this->writePacket(entry.bytes, entry.length, entry.check_is_active,
-                                           entry.kind, entry.value);
-    if (written) {
-        this->finish_write_(entry.kind, entry.value, entry.generation);
-    }
     if (this->pending_write_count_ > 0) {
-        this->set_timeout("write", 2000, [this]() { this->try_write_pending_packet(); });
+        this->cancel_timeout("write");
+        this->set_timeout("write", PENDING_WRITE_RETRY_MS,
+                          [this]() { this->try_write_pending_packet(); });
     }
 }
 

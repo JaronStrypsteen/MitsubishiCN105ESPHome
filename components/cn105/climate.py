@@ -111,13 +111,6 @@ def format_boost_duration_option(duration_ms):
     return f"{duration_ms} ms"
 
 
-def _nonempty_string(value):
-    value = cv.string(value).strip()
-    if not value:
-        raise cv.Invalid("value must not be empty")
-    return value
-
-
 def _min_update_interval(value):
     period = cv.update_interval(value)
     if period.total_milliseconds < 500:
@@ -205,13 +198,19 @@ def _horizontal_vane_options(value):
 
 
 def _custom_fan_modes(value):
-    """Only FULL is implemented, and BOOST depends on it being advertised."""
+    """Only FULL is implemented. BOOST separately validates that it is enabled."""
     # cv.In was removed from esphome.config_validation in ESPHome 2026.11;
     # cv.one_of is available across all supported versions (2025.11+).
-    value = cv.ensure_list(cv.one_of(*DEFAULT_CUSTOM_FAN_MODES))(value)
-    if "FULL" not in value:
-        raise cv.Invalid("supports.custom_fan_mode must include FULL (currently the only implemented custom fan mode)")
-    return value
+    return cv.ensure_list(cv.one_of(*DEFAULT_CUSTOM_FAN_MODES))(value)
+
+
+def _supported_presets(value):
+    """Validate presets while guaranteeing NONE is always available."""
+    items = cv.ensure_list(cv.one_of(*SUPPORTED_PRESETS))(value)
+    if "NONE" not in items:
+        items.insert(0, "NONE")
+    return items
+
 
 CONF_SUPPORTS = "supports"
 CONF_SUPPORTS_HORIZONTAL_VANE_MODE = "horizontal_vane_mode"
@@ -267,6 +266,11 @@ CONF_AWAY_TEMPERATURE = "away_temperature"
 CONF_CHECKSUM_ERROR_SENSOR = "checksum_error_sensor"
 CONF_PACKET_DROP_SENSOR = "packet_drop_sensor"
 CONF_RETRANSMISSION_SENSOR = "retransmission_sensor"
+CONF_COMMUNICATION_CONNECTED_SENSOR = "communication_connected"
+CONF_LAST_STATUS_AGE_SENSOR = "last_status_age"
+CONF_INVALID_FRAME_COUNT_SENSOR = "invalid_frame_count"
+CONF_RESPONSE_TIMEOUT_COUNT_SENSOR = "response_timeout_count"
+CONF_QUEUE_REJECTION_COUNT_SENSOR = "queue_rejection_count"
 CONF_LEVEL_SHIFTER_ENABLE_PIN = "level_shifter_enable_pin"
 CONF_NATIVE_FIVE_SPEED_FAN = "native_five_speed_fan"
 CONF_BOOST_REMAINING_SENSOR = "boost_remaining_sensor"
@@ -286,110 +290,18 @@ CONF_UART_PORT = "uart_port"
 CONF_BOOST_DURATION = "boost_duration"
 CONF_BOOST_DURATION_SELECT = "boost_duration_select"
 CONF_ERROR_CODE_TRANSLATIONS = "error_code_translations"
-CONF_MODEL = "model"
-CONF_CAPABILITIES = "capabilities"
-CONF_STRICT_CAPABILITIES = "strict_capabilities"
-CONF_CAPABILITY_SUPPORTED = "supported"
-CONF_CAPABILITY_DENIED = "denied"
-CONF_CAPABILITY_SOURCE = "source"
 DEFAULT_BOOST_DURATION_MS = 15 * 60 * 1000
 DEFAULT_COIL_DRYING_DURATION_S = 15 * 60
 DEFAULT_REMOTE_TEMP_KEEPALIVE_MS = 20 * 1000
 
-# Bit values mirror esphome::cn105::ModelCapability in cn105.h. Keep stable:
-# generated firmware stores these as a uint16_t.
-CAPABILITY_BITS = {
-    "night_mode": 1 << 0,
-    "boost": 1 << 1,
-    "sleep": 1 << 2,
-    "eco": 1 << 3,
-    "air_purifier": 1 << 4,
-    "isee": 1 << 5,
-    "airflow_control": 1 << 6,
-    "target_humidity": 1 << 7,
-    "dual_setpoint": 1 << 8,
-    "hardware_settings_writes": 1 << 9,
-}
-CAPABILITY_NAMES = tuple(CAPABILITY_BITS)
-
-# Exact-model manifests only. VGKP evidence must not be copied here: the only
-# confirmed non-P quirk is that AY35VGK can report 0 Hz while operating.
-BUILTIN_CAPABILITY_MANIFESTS = {
-    "MSZ-AY35VGK": {
-        "source": "built-in exact-model",
-        "supported": ["night_mode", "boost", "sleep", "eco"],
-        "denied": [
-            "air_purifier",
-            "isee",
-            "airflow_control",
-            "target_humidity",
-            "dual_setpoint",
-            "hardware_settings_writes",
-        ],
-    },
-    "MSZ-AY35VGKP": {
-        "source": "built-in exact-model",
-        "supported": ["night_mode", "boost", "sleep", "eco", "air_purifier"],
-        "denied": [
-            "isee",
-            "airflow_control",
-            "dual_setpoint",
-        ],
-    },
-    "MSZ-LN25VG2W": {
-        "source": "built-in exact-model",
-        "supported": [
-            "night_mode",
-            "boost",
-            "sleep",
-            "eco",
-            "air_purifier",
-            "isee",
-            "airflow_control",
-            "target_humidity",
-        ],
-        "denied": [],
-    },
-    "MSZ-LN35VGW": {
-        "source": "built-in exact-model",
-        "supported": [
-            "night_mode",
-            "boost",
-            "sleep",
-            "eco",
-            "air_purifier",
-            "isee",
-            "airflow_control",
-            "target_humidity",
-        ],
-        "denied": [],
-    },
-    "MSZ-GE24NA": {
-        "source": "built-in exact-model",
-        "supported": ["boost", "sleep", "eco"],
-        "denied": ["air_purifier", "isee", "airflow_control"],
-    },
-    "MSZ-A24NA": {
-        "source": "built-in exact-model",
-        "supported": ["boost", "sleep", "eco"],
-        "denied": ["air_purifier", "isee", "airflow_control", "dual_setpoint"],
-    },
-}
-
-OPTION_CAPABILITIES = {
-    CONF_NIGHT_MODE_SWITCH: "night_mode",
-    CONF_AIR_PURIFIER_SWITCH: "air_purifier",
-    CONF_BOOST_DURATION_SELECT: "boost",
-    CONF_ISEE_SENSOR: "isee",
-    CONF_AIRFLOW_CONTROL_SELECT: "airflow_control",
-    CONF_TARGET_HUMIDITY_SENSOR: "target_humidity",
-    CONF_HARDWARE_SETTINGS: "hardware_settings_writes",
-    CONF_FUNCTIONS_SET_BUTTON: "hardware_settings_writes",
-}
-
 CONF_DEFROST_SENSOR = "defrost_sensor"
 CONF_CUSTOM_FAN_MODE = "custom_fan_mode"
 DEFAULT_CUSTOM_FAN_MODES = ["FULL"]
+
+# Presets implemented by the component. NONE is always available and is
+# inserted automatically when the user restricts this list.
+CONF_PRESET = "preset"
+SUPPORTED_PRESETS = ["NONE", "BOOST", "SLEEP", "ECO", "AWAY"]
 
 # Support explicite du DUAL setpoint via YAML
 CONF_DUAL_SETPOINT = "dual_setpoint"
@@ -701,103 +613,9 @@ HARDWARE_SETTING_SCHEMA = cv.Schema(
     }
 )
 
-CAPABILITY_SCHEMA = cv.Schema(
-    {
-        cv.Optional(CONF_CAPABILITY_SUPPORTED, default=[]): cv.ensure_list(
-            cv.one_of(*CAPABILITY_NAMES)
-        ),
-        cv.Optional(CONF_CAPABILITY_DENIED, default=[]): cv.ensure_list(
-            cv.one_of(*CAPABILITY_NAMES)
-        ),
-        cv.Optional(CONF_CAPABILITY_SOURCE, default="user"): _nonempty_string,
-    }
-)
-
 ERROR_CODE_TRANSLATIONS_SCHEMA = cv.Schema(
     {cv.int_range(min=1, max=127): cv.string}
 )
-
-
-def resolve_capability_manifest(config):
-    """Merge built-in exact-model data with explicit user overrides."""
-    model = config.get(CONF_MODEL, "")
-    explicit = config.get(CONF_CAPABILITIES)
-    builtin = BUILTIN_CAPABILITY_MANIFESTS.get(model)
-
-    supported = list(builtin["supported"]) if builtin else []
-    denied = list(builtin["denied"]) if builtin else []
-    source = builtin["source"] if builtin else "unconfigured"
-
-    if explicit:
-        explicit_supported = explicit.get(CONF_CAPABILITY_SUPPORTED, [])
-        explicit_denied = explicit.get(CONF_CAPABILITY_DENIED, [])
-        supported = [name for name in supported if name not in explicit_denied]
-        denied = [name for name in denied if name not in explicit_supported]
-        supported.extend(name for name in explicit_supported if name not in supported)
-        denied.extend(name for name in explicit_denied if name not in denied)
-        if builtin:
-            source = f"built-in exact-model + {explicit.get(CONF_CAPABILITY_SOURCE, 'user')}"
-        else:
-            source = explicit.get(CONF_CAPABILITY_SOURCE, "user")
-
-    mask = 0
-    for name in supported:
-        mask |= CAPABILITY_BITS[name]
-    denied_mask = 0
-    for name in denied:
-        denied_mask |= CAPABILITY_BITS[name]
-
-    return {
-        "model": model,
-        "source": source,
-        "supported": supported,
-        "denied": denied,
-        "supported_mask": mask,
-        "denied_mask": denied_mask,
-    }
-
-
-def validate_capability_config(config):
-    explicit = config.get(CONF_CAPABILITIES)
-    strict = config.get(CONF_STRICT_CAPABILITIES, False)
-    model = config.get(CONF_MODEL, "")
-
-    if (explicit is not None or strict) and not model:
-        raise cv.Invalid("model is required when capabilities or strict_capabilities are configured")
-
-    if explicit:
-        overlap = sorted(
-            set(explicit.get(CONF_CAPABILITY_SUPPORTED, []))
-            & set(explicit.get(CONF_CAPABILITY_DENIED, []))
-        )
-        if overlap:
-            raise cv.Invalid(
-                "capabilities.supported and capabilities.denied overlap: "
-                + ", ".join(overlap)
-            )
-
-    if not strict:
-        return config
-
-    manifest = resolve_capability_manifest(config)
-    denied = set(manifest["denied"])
-    enabled = [
-        f"{option}={capability}"
-        for option, capability in OPTION_CAPABILITIES.items()
-        if option in config and capability in denied
-    ]
-    if config.get(CONF_SUPPORTS, {}).get(CONF_DUAL_SETPOINT, False) and "dual_setpoint" in denied:
-        enabled.append("supports.dual_setpoint=dual_setpoint")
-    if config.get(CONF_SUPPORTS, {}).get(CONF_CUSTOM_FAN_MODE, DEFAULT_CUSTOM_FAN_MODES) and "boost" in denied:
-        enabled.append("supports.custom_fan_mode=boost")
-
-    if enabled:
-        raise cv.Invalid(
-            "strict_capabilities rejected options denied by the manifest for model "
-            f"'{model}': {', '.join(enabled)}"
-        )
-
-    return config
 
 
 def validate_config_dependencies(config):
@@ -808,6 +626,13 @@ def validate_config_dependencies(config):
             raise cv.Invalid(
                 "supports.dual_setpoint requires HEAT_COOL in supports.mode"
             )
+
+    presets = supports.get(CONF_PRESET, SUPPORTED_PRESETS)
+    custom_fans = supports.get(CONF_CUSTOM_FAN_MODE, DEFAULT_CUSTOM_FAN_MODES)
+    if "BOOST" in presets and "FULL" not in custom_fans:
+        raise cv.Invalid(
+            "supports.preset: BOOST requires FULL in supports.custom_fan_mode"
+        )
 
     if (
         CONF_AIRFLOW_CONTROL_SELECT in config
@@ -846,6 +671,9 @@ def validate_lossnay_config(config):
         return config
 
     supports = config.get(CONF_SUPPORTS, {})
+    if supports.get(CONF_PRESET):
+        raise cv.Invalid("lossnay does not support presets")
+
     modes = supports.get(CONF_MODE, LOSSNAY_CLIMATE_MODES)
     allowed_modes = set(LOSSNAY_CLIMATE_MODES) | {"OFF"}
     invalid_modes = sorted(set(modes) - allowed_modes)
@@ -1067,6 +895,36 @@ CONFIG_SCHEMA = (
                 icon="mdi:repeat",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            cv.Optional(CONF_COMMUNICATION_CONNECTED_SENSOR): binary_sensor.binary_sensor_schema(
+                binary_sensor.BinarySensor,
+                device_class="connectivity",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                icon="mdi:lan-connect",
+            ),
+            cv.Optional(CONF_LAST_STATUS_AGE_SENSOR): sensor.sensor_schema(
+                unit_of_measurement=UNIT_SECOND,
+                accuracy_decimals=0,
+                icon="mdi:timer-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_INVALID_FRAME_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:alert-octagon-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RESPONSE_TIMEOUT_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:timer-alert-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_QUEUE_REJECTION_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:tray-alert",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             cv.Optional(CONF_LEVEL_SHIFTER_ENABLE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_NATIVE_FIVE_SPEED_FAN, default=False): cv.boolean,
             cv.Optional(CONF_HARDWARE_SETTINGS): HARDWARE_SETTING_SCHEMA,
@@ -1097,9 +955,6 @@ CONFIG_SCHEMA = (
             cv.Optional(
                 CONF_ERROR_CODE_TRANSLATIONS, default={}
             ): ERROR_CODE_TRANSLATIONS_SCHEMA,
-            cv.Optional(CONF_MODEL): _nonempty_string,
-            cv.Optional(CONF_CAPABILITIES): CAPABILITY_SCHEMA,
-            cv.Optional(CONF_STRICT_CAPABILITIES, default=False): cv.boolean,
             # mode/fan_mode/swing_mode defaults depend on the profile and are applied in to_code.
             cv.Optional(CONF_SUPPORTS, default={}): cv.Schema(
                 {
@@ -1112,6 +967,7 @@ CONFIG_SCHEMA = (
                     cv.Optional(
                         CONF_CUSTOM_FAN_MODE, default=DEFAULT_CUSTOM_FAN_MODES
                     ): _custom_fan_modes,
+                    cv.Optional(CONF_PRESET): _supported_presets,
                     cv.Optional(
                         CONF_SWING_MODE
                     ): cv.ensure_list(climate.validate_climate_swing_mode),
@@ -1134,7 +990,6 @@ CONFIG_SCHEMA = (
 CONFIG_SCHEMA = cv.All(
     CONFIG_SCHEMA,
     validate_config_dependencies,
-    validate_capability_config,
     validate_lossnay_config,
 )
 
@@ -1194,18 +1049,6 @@ def to_code(config):
         cg.add(
             var.set_error_code_translations(
                 cg.RawExpression(f"std::map<uint8_t, std::string>{{{map_entries}}}")
-            )
-        )
-
-    manifest = resolve_capability_manifest(config)
-    if config.get(CONF_MODEL) or CONF_CAPABILITIES in config or config.get(CONF_STRICT_CAPABILITIES, False):
-        cg.add(
-            var.set_model_capability_manifest(
-                cg.safe_exp(manifest["model"]),
-                cg.safe_exp(manifest["source"]),
-                manifest["supported_mask"],
-                manifest["denied_mask"],
-                config.get(CONF_STRICT_CAPABILITIES, False),
             )
         )
 
@@ -1274,8 +1117,9 @@ def to_code(config):
                 )
         if not config[CONF_LOSSNAY]:
             custom_fans = supports.get(CONF_CUSTOM_FAN_MODE, DEFAULT_CUSTOM_FAN_MODES)
-            if custom_fans:
-                cg.add(var.set_supported_custom_fan_modes_config(list(custom_fans)))
+            cg.add(var.set_supported_custom_fan_modes_config(list(custom_fans)))
+            if CONF_PRESET in supports:
+                cg.add(var.set_supported_presets_config(list(supports[CONF_PRESET])))
         for swing_mode_str in supports.get(
             CONF_SWING_MODE,
             [] if config[CONF_LOSSNAY] else DEFAULT_SWING_MODES,
@@ -1477,6 +1321,28 @@ def to_code(config):
     if CONF_RETRANSMISSION_SENSOR in config:
         sensor_var = yield sensor.new_sensor(config[CONF_RETRANSMISSION_SENSOR])
         cg.add(var.set_retransmission_sensor(sensor_var))
+
+    if CONF_COMMUNICATION_CONNECTED_SENSOR in config:
+        bsensor_var = yield binary_sensor.new_binary_sensor(
+            config[CONF_COMMUNICATION_CONNECTED_SENSOR]
+        )
+        cg.add(var.set_communication_connected_sensor(bsensor_var))
+
+    if CONF_LAST_STATUS_AGE_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_LAST_STATUS_AGE_SENSOR])
+        cg.add(var.set_last_status_age_sensor(sensor_var))
+
+    if CONF_INVALID_FRAME_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_INVALID_FRAME_COUNT_SENSOR])
+        cg.add(var.set_invalid_frame_count_sensor(sensor_var))
+
+    if CONF_RESPONSE_TIMEOUT_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_RESPONSE_TIMEOUT_COUNT_SENSOR])
+        cg.add(var.set_response_timeout_count_sensor(sensor_var))
+
+    if CONF_QUEUE_REJECTION_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_QUEUE_REJECTION_COUNT_SENSOR])
+        cg.add(var.set_queue_rejection_count_sensor(sensor_var))
 
     if CONF_LEVEL_SHIFTER_ENABLE_PIN in config:
         pin = yield cg.gpio_pin_expression(config[CONF_LEVEL_SHIFTER_ENABLE_PIN])

@@ -355,7 +355,15 @@ climate:
 
 #### Climate presets
 
-Non-Lossnay climate entities advertise `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWAY` presets:
+By default, non-Lossnay climate entities advertise `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWAY` presets. Restrict this per unit with `supports.preset`; `NONE` is always kept available:
+
+```yaml
+supports:
+  preset: [NONE, BOOST]
+  custom_fan_mode: [FULL]
+```
+
+Unsupported preset calls are ignored instead of changing the unit. Lossnay units never expose presets.
 
 | Preset  | Behavior |
 | ------- | -------- |
@@ -366,7 +374,7 @@ Non-Lossnay climate entities advertise `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWA
 | `AWAY`  | Saves the current mode and setpoint, switches to `HEAT` at `away_temperature` (default `10.0 °C` freeze protection), and restores the previous mode (including `OFF`) and setpoint when exiting. |
 
 > [!NOTE]
-> `BOOST` requires the `FULL` custom fan mode. Keep `supports.custom_fan_mode: [FULL]` (the default) if you use presets.
+> `BOOST` requires the `FULL` custom fan mode. Validation rejects `supports.preset: [..., BOOST]` unless `supports.custom_fan_mode` includes `FULL`.
 
 #### Boost duration select
 
@@ -400,7 +408,7 @@ climate:
 
 #### Custom fan modes
 
-`supports.custom_fan_mode` advertises custom fan modes to Home Assistant. Only `FULL` is implemented today; other values are rejected at config validation time instead of being advertised and ignored.
+`supports.custom_fan_mode` advertises custom fan modes to Home Assistant. Only `FULL` is implemented today; other values are rejected at config validation time instead of being advertised and ignored. It defaults to `[FULL]` for backward compatibility, but may be set to `[]` on units where you do not want a custom fan mode. BOOST validation requires `FULL`.
 
 ```yaml
 climate:
@@ -414,7 +422,7 @@ climate:
 
 #### Advanced / hidden options
 
-These options are supported but left out of the short example above. They are useful for model-specific tuning and troubleshooting:
+These options are supported but left out of the short example above. They are useful for per-unit tuning and troubleshooting:
 
 | Option | Purpose |
 | ------ | ------- |
@@ -427,9 +435,8 @@ These options are supported but left out of the short example above. They are us
 | `level_shifter_enable_pin` | Optional GPIO output pin controlling the OE (output-enable) pin of a bidirectional logic level shifter. |
 | `supports.restore_setpoints` | Persist the synthetic `HEAT_COOL` dual-setpoint band (`mode`, `low`, `high`) to flash across reboots/OTAs. Default `false`. |
 | `error_code_translations` | Map a primary error code (`1`–`127`) to a human-readable string. Bit 7 of the protocol byte is only an availability flag and is stripped before lookup. |
-| `model` | Exact model name (built-in manifests: `MSZ-AY35VGK`, `MSZ-AY35VGKP`, `MSZ-LN25VG2W`, `MSZ-LN35VGW`, `MSZ-GE24NA`, `MSZ-A24NA`). |
-| `capabilities` | Optional exact-model override with `supported`/`denied` lists and a `source` label. Requires `model`. |
-| `strict_capabilities` | Reject configuration that enables a denied capability. Default `false` (runtime warning only). Requires `model`. |
+| `supports.preset` | Limit advertised presets to the ones your unit supports. Allowed values are `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWAY`; `NONE` is added automatically if omitted. Defaults to the full list for backward compatibility. |
+| `supports.custom_fan_mode` | Advertise custom fan modes. Only `FULL` is implemented; `[]` disables custom fan modes when BOOST is not used. |
 
 #### Additional optional switches & diagnostic sensors
 
@@ -445,9 +452,14 @@ These options are supported but left out of the short example above. They are us
 | `boost_duration_select` | `select` | Runtime BOOST duration selector with preset minute options. |
 | `boost_remaining_sensor` / `boost_remaining_time_sensor` | `sensor` / `text_sensor` | Remaining `BOOST` time in seconds or formatted `Xm YYs`. |
 | `checksum_error_sensor` / `packet_drop_sensor` / `retransmission_sensor` | `sensor` | Monotonic UART protocol health counters. |
+| `communication_connected` | `binary_sensor` | `true` after a valid `0x06` status report and `false` when no status has arrived for three polling intervals (or before the first report). This is a data-link diagnostic, separate from the handshake `connection_status_sensor`. |
+| `last_status_age` | `sensor` | Seconds since the last valid `0x06` status report (`0` before the first one), published at most once per second. |
+| `invalid_frame_count` | `sensor` | Count of malformed frames (parser overflow/invalid length) and checksum-valid but truncated `0x62` payloads. |
+| `response_timeout_count` | `sensor` | Count of INFO requests that reached their soft timeout. |
+| `queue_rejection_count` | `sensor` | Count of deferred writes rejected because the bounded queue was full or the packet was invalid. |
 | `remote_temperature_control_sensor` | `binary_sensor` | Confirms whether the unit's reported room temp tracks the active remote temperature within `temperature_margin` (default `0.4 °C`). |
 
-Capability names are `night_mode`, `boost`, `sleep`, `eco`, `air_purifier`, `isee`, `airflow_control`, `target_humidity`, `dual_setpoint`, and `hardware_settings_writes`. Built-in data is exact-model only: evidence from `MSZ-AY35VGKP` is **not** applied to `MSZ-AY35VGK`.
+Deferred writes have a 5-second lifetime. If the unit stays unreachable, the packet is dropped instead of being retried forever; settings and run-state entities are restored from the last reported state. Duplicate pending writes with the same generation token are suppressed.
 
 ```yaml
 climate:
@@ -458,14 +470,22 @@ climate:
     boost_duration: 10min
     error_code_translations:
       11: "Indoor coil thermistor error"
-    model: "MSZ-AY35VGK"
-    strict_capabilities: true
-    # Override or extend the built-in manifest only with model-specific evidence:
-    # capabilities:
-    #   supported: [night_mode, boost, sleep, eco]
-    #   denied: [air_purifier, isee, airflow_control, target_humidity]
-    #   source: "verified from my unit"
+    supports:
+      preset: [NONE, BOOST, SLEEP, ECO]
+      custom_fan_mode: [FULL]
+    communication_connected:
+      name: CN105 Communication
+    last_status_age:
+      name: Last Status Age
+    invalid_frame_count:
+      name: Invalid Frames
+    response_timeout_count:
+      name: Response Timeouts
+    queue_rejection_count:
+      name: Queue Rejections
 ```
+
+Enable only the modes, fan speeds, presets, and optional entities you have verified on your own unit. There are no built-in model manifests; the same component works across CN105 equipment through YAML capability selection.
 
 #### Lossnay example
 

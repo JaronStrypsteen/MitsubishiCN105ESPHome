@@ -1,19 +1,19 @@
 # MSZ-AY35VGK verification guide
 
-This guide is for the exact model `MSZ-AY35VGK`. Evidence collected from `MSZ-AY35VGKP` is **not** treated as proof that a feature exists on the non-P model.
+This guide is for an `MSZ-AY35VGK` used as a conservative example. Treat every optional feature as unverified until raw logs confirm it on your own unit; evidence from `MSZ-AY35VGKP` is **not** proof that a feature exists on the non-P model.
 
 The tuned example is [`examples/msz-ay35vgk/msz-ay35vgk.yaml`](../examples/msz-ay35vgk/msz-ay35vgk.yaml). Copy it into your ESPHome config directory, provide `secrets.yaml` keys `wifi_ssid`, `wifi_password`, `ota_pwd`, and `encryption_key`, and adjust the UART pins if your board uses different GPIOs.
 
 ## What is enabled by default
 
 - Standard modes, fan speeds, vertical swing, and the `FULL` custom fan mode.
-- `BOOST`, `SLEEP`, and `ECO` presets. These are registered automatically for non-Lossnay climate entities. `SLEEP` drives the Mitsubishi NIGHT MODE bit; `BOOST` restores the saved fan/setpoint after `boost_duration` (15 minutes by default). Add `boost_duration_select` to change that duration from Home Assistant; changing it while BOOST is active restarts the countdown.
+- `NONE`, `BOOST`, `SLEEP`, and `ECO` presets via `supports.preset`. `AWAY` is deliberately omitted from this example. `SLEEP` drives the Mitsubishi NIGHT MODE bit; `BOOST` restores the saved fan/setpoint after `boost_duration` (15 minutes by default). Add `boost_duration_select` to change that duration from Home Assistant; changing it while BOOST is active restarts the countdown.
 - `night_mode_switch`, disabled by default in Home Assistant. Enable it after you confirm the `0x42` packet changes when you toggle it.
-- Diagnostic entities, disabled by default: defrost, error code, runtime hours, input power, kWh, stage, sub-mode, auto sub-mode, outside air temperature, and compressor frequency.
+- Diagnostic entities, disabled by default: defrost, error code, runtime hours, input power, kWh, stage, sub-mode, auto sub-mode, outside air temperature, and compressor frequency. The example also enables the communication health entities (`communication_connected`, `last_status_age`, `invalid_frame_count`, `response_timeout_count`, `queue_rejection_count`) so raw-log verification can be correlated with missed responses.
 
 `dual_setpoint` is deliberately `false`. The AY units generally use one hardware setpoint; the dual setpoint option creates a synthetic HEAT_COOL band and is not needed for normal AY operation. If you enable it for an experiment, `HEAT_COOL` must also be present in `supports.mode`; validation rejects it otherwise.
 
-The example sets `model: MSZ-AY35VGK` and `strict_capabilities: true`. The built-in manifest is exact-model only: it records `night_mode`, `boost`, `sleep`, and `eco` as supported, and denies VGKP-only options. It does **not** copy evidence from `MSZ-AY35VGKP`. Set `strict_capabilities: false` if you want a denied option to compile with a runtime warning instead of a validation error.
+There are no built-in model manifests or strict-capability switches. The example enables only the features verified for this setup through `supports.*` and explicit optional entities. If you copy it for another unit, add or remove entries after checking the raw frames on that unit.
 
 `uart_port: 2` is explicit because GPIO16/GPIO17 are UART2 on the ESP32 dev board used by the example. Leaving it out infers the port from UART declaration order and can reinitialize the wrong controller.
 

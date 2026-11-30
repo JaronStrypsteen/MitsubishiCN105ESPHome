@@ -41,6 +41,7 @@ public:
 
         // Overflow protection
         if (bytes_read_ >= MAX_DATA_BYTES) {
+            invalid_frame_ = true;
             reset();
             return;
         }
@@ -55,6 +56,7 @@ public:
             // Sanity check: declared length must fit in buffer
             // Total frame = 5 (header) + data_length + 1 (checksum)
             if ((data_length_ + 6) > MAX_DATA_BYTES) {
+                invalid_frame_ = true;
                 reset();
                 return;
             }
@@ -69,6 +71,15 @@ public:
         } else {
             bytes_read_++;
         }
+    }
+
+    /// True when the parser discarded bytes because a frame was malformed.
+    /// The flag is sticky until consume_invalid_frame() is called, so a reset()
+    /// performed after feed() cannot hide the error from the caller.
+    bool consume_invalid_frame() {
+        const bool invalid = invalid_frame_;
+        invalid_frame_ = false;
+        return invalid;
     }
 
     /// Reset the parser to accept a new frame.
@@ -128,6 +139,7 @@ private:
     int data_length_ = -1;
     uint8_t command_ = 0;
     uint8_t checksum_byte_ = 0;
+    bool invalid_frame_ = false;
 };
 
 } // namespace cn105_protocol

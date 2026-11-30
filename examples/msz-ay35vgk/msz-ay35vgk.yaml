@@ -5,7 +5,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  comment: "Tuned CN105 configuration for the exact MSZ-AY35VGK indoor unit"
+  comment: "Conservative CN105 configuration verified on an MSZ-AY35VGK indoor unit"
 
 esp32:
   board: esp32doit-devkit-v1
@@ -57,10 +57,8 @@ climate:
     id: hp
     name: ${friendly_name}
     uart_id: HP_UART
-    model: "MSZ-AY35VGK"
     uart_port: 2  # GPIO16/GPIO17 are UART2 on this board; do not infer from declaration order
     boost_duration: 15min
-    strict_capabilities: true
     update_interval: 2s
     debounce_delay: 120ms
     remote_temperature_timeout: 30min
@@ -109,6 +107,18 @@ climate:
       entity_category: diagnostic
       disabled_by_default: true
 
+    # Data-link health: separate from the handshake connection sensor.
+    communication_connected:
+      name: "CN105 communication"
+    last_status_age:
+      name: "Last status age"
+    invalid_frame_count:
+      name: "Invalid frames"
+    response_timeout_count:
+      name: "Response timeouts"
+    queue_rejection_count:
+      name: "Queue rejections"
+
     vertical_vane_select:
       name: "Vertical vane"
       disabled_by_default: true
@@ -117,6 +127,9 @@ climate:
       mode: [AUTO, COOL, HEAT, DRY, FAN_ONLY]
       fan_mode: [AUTO, QUIET, LOW, MEDIUM, HIGH]
       swing_mode: ["OFF", VERTICAL]
+      # Limit advertised presets to the ones verified on this unit. NONE is
+      # always available. AWAY is intentionally not advertised here.
+      preset: [NONE, BOOST, SLEEP, ECO]
       # Required by the BOOST preset. Only FULL is implemented.
       custom_fan_mode: [FULL]
       # Leave the synthetic HEAT_COOL band off on AY units unless explicitly needed.

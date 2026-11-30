@@ -353,11 +353,44 @@ void CN105Climate::set_supported_custom_fan_modes_config(const std::vector<std::
     cn105_set_supported_custom_fan_modes(*this, this->config_traits(), c_modes);
 }
 
+void CN105Climate::set_supported_presets_config(const std::vector<std::string>& presets) {
+    auto& traits = this->config_traits();
+    traits.set_supported_presets(climate::ClimatePresetMask{});
+    traits.add_supported_preset(climate::CLIMATE_PRESET_NONE);
+
+    for (const auto& name : presets) {
+        if (name == "NONE") {
+            continue;
+        }
+        if (name == "BOOST") {
+            traits.add_supported_preset(climate::CLIMATE_PRESET_BOOST);
+        } else if (name == "SLEEP") {
+            traits.add_supported_preset(climate::CLIMATE_PRESET_SLEEP);
+        } else if (name == "ECO") {
+            traits.add_supported_preset(climate::CLIMATE_PRESET_ECO);
+        } else if (name == "AWAY") {
+            traits.add_supported_preset(climate::CLIMATE_PRESET_AWAY);
+        } else {
+            ESP_LOGW("control", "Ignoring unsupported configured preset: %s", name.c_str());
+        }
+    }
+}
+
 bool CN105Climate::processPresetChange(const esphome::climate::ClimateCall& call) {
     if (!call.get_preset().has_value()) {
         return false;
     }
     const climate::ClimatePreset new_preset = *call.get_preset();
+    const climate::ClimateTraits traits = this->get_traits();
+    if (!traits.supports_preset(new_preset)) {
+        ESP_LOGW("control", "Ignoring preset not enabled in YAML: %i", static_cast<int>(new_preset));
+        return false;
+    }
+    if (new_preset == climate::CLIMATE_PRESET_BOOST &&
+        !traits.supports_custom_fan_mode("FULL")) {
+        ESP_LOGW("control", "Ignoring BOOST: FULL custom fan mode is not enabled in YAML");
+        return false;
+    }
     ESP_LOGD("control", "Preset change asked: %i", static_cast<int>(new_preset));
     this->change_preset_(new_preset);
     return true;

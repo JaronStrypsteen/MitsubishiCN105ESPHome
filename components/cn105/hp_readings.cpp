@@ -20,6 +20,9 @@ bool CN105Climate::processInput(void) {
         if (this->get_hw_serial_()->read_byte(&inputData)) {
             ESP_LOGV("Decoder", "--> %02X", inputData);
             this->parser_.feed(inputData);
+            if (this->parser_.consume_invalid_frame()) {
+                this->increment_invalid_frames();
+            }
             if (this->parser_.frame_complete()) {
                 this->processDataPacket();
                 this->parser_.reset();
@@ -99,6 +102,7 @@ void CN105Climate::getRoomTemperatureFromResponsePacket() {
 
 void CN105Climate::getOperatingAndCompressorFreqFromResponsePacket() {
     this->profile_->decode_status();
+    this->note_status_report();
 }
 
 void CN105Climate::getHVACOptionsFromResponsePacket() {
@@ -237,6 +241,7 @@ void CN105Climate::processCommand() {
         if (payload_len < min_len) {
             ESP_LOGW("Decoder", "Ignoring short 0x62 payload 0x%02X: got %d bytes, need >=%d",
                      code, payload_len, min_len);
+            this->increment_invalid_frames();
             break;
         }
 

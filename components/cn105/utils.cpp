@@ -20,57 +20,6 @@ void esphome::log_debug_uint32(const char* tag, const char* msg, uint32_t value,
 #endif
 }
 
-void CN105Climate::log_capability_manifest_() const {
-    if (this->model_name_.empty()) {
-        ESP_LOGI(TAG, "Model capability manifest: not configured; no model-specific claims");
-        return;
-    }
-
-    struct CapabilityEntry {
-        ModelCapability bit;
-        const char* name;
-    };
-    static const CapabilityEntry entries[] = {
-        {ModelCapability::NIGHT_MODE, "night_mode"},
-        {ModelCapability::BOOST, "boost"},
-        {ModelCapability::SLEEP, "sleep"},
-        {ModelCapability::ECO, "eco"},
-        {ModelCapability::AIR_PURIFIER, "air_purifier"},
-        {ModelCapability::ISEE, "isee"},
-        {ModelCapability::AIRFLOW_CONTROL, "airflow_control"},
-        {ModelCapability::TARGET_HUMIDITY, "target_humidity"},
-        {ModelCapability::DUAL_SETPOINT, "dual_setpoint"},
-        {ModelCapability::HARDWARE_SETTINGS_WRITES, "hardware_settings_writes"},
-    };
-
-    std::string supported;
-    std::string denied;
-    auto append = [](std::string& target, const char* name) {
-        if (!target.empty()) target += ", ";
-        target += name;
-    };
-    for (const auto& entry : entries) {
-        const uint16_t bit = static_cast<uint16_t>(entry.bit);
-        if ((this->capability_supported_mask_ & bit) != 0) {
-            append(supported, entry.name);
-        } else if ((this->capability_denied_mask_ & bit) != 0) {
-            append(denied, entry.name);
-        }
-    }
-
-    ESP_LOGI(TAG, "Model '%s' capability manifest (%s, strict=%s): supported=[%s] denied=[%s]",
-             this->model_name_.c_str(), this->capability_source_.c_str(),
-             this->strict_capabilities_ ? "YES" : "NO",
-             supported.empty() ? "-" : supported.c_str(),
-             denied.empty() ? "-" : denied.c_str());
-}
-
-void CN105Climate::warn_if_capability_denied_(ModelCapability capability, const char* option) const {
-    if (!this->capability_denied_(capability)) return;
-    ESP_LOGW(TAG, "%s is denied by the %s capability manifest for model '%s'; use raw logs only as a probe",
-             option, this->capability_source_.c_str(), this->model_name_.c_str());
-}
-
 bool CN105Climate::hasChanged(const char* before, const char* now, const char* field, bool checkNotNull) {
     if (now == NULL) {
         if (checkNotNull) {

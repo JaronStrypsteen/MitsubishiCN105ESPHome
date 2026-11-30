@@ -56,6 +56,8 @@ void CN105Climate::setup() {
     if (this->connection_sensor_ != nullptr) {
         this->connection_sensor_->publish_state(false);
     }
+    publish_binary_if_changed(this->communication_connected_sensor_, false);
+    publish_sensor_if_changed(this->last_status_age_sensor_, 0.0f);
     this->update_boost_remaining_(0);
     this->parser_.reset();
     this->lastResponseMs = CUSTOM_MILLIS;
@@ -64,6 +66,9 @@ void CN105Climate::setup() {
     this->nbCompleteCycles_ = 0;
     this->nbCycles_ = 0;
     this->nbHeatpumpConnections_ = 0;
+    this->has_status_report_ = false;
+    this->last_status_ms_ = CUSTOM_MILLIS;
+    this->last_status_age_publish_ms_ = CUSTOM_MILLIS;
 
     // Register info requests here to ensure all dependencies (like hardware_settings) are ready
     this->registerInfoRequests();
@@ -83,32 +88,6 @@ void CN105Climate::setup() {
     const char* vane_type_str = (this->vane_type_ == VaneType::SPLIT_HORIZONTAL) ? "split_horizontal" :
                                 (this->vane_type_ == VaneType::SPLIT_VERTICAL) ? "split_vertical" : "standard";
     ESP_LOGI(TAG, "Vane type configured: %s", vane_type_str);
-    this->log_capability_manifest_();
-
-    if (this->night_mode_switch_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::NIGHT_MODE, "night_mode_switch");
-    }
-    if (this->air_purifier_switch_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::AIR_PURIFIER, "air_purifier_switch");
-    }
-    if (this->iSee_sensor_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::ISEE, "isee_sensor");
-    }
-    if (this->airflow_control_select_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::AIRFLOW_CONTROL, "airflow_control_select");
-    }
-    if (this->target_humidity_sensor_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::TARGET_HUMIDITY, "target_humidity_sensor");
-    }
-    if (this->supports_dual_setpoint_) {
-        this->warn_if_capability_denied_(ModelCapability::DUAL_SETPOINT, "supports.dual_setpoint");
-    }
-    if (!this->hardware_settings_.empty()) {
-        this->warn_if_capability_denied_(ModelCapability::HARDWARE_SETTINGS_WRITES, "hardware_settings");
-    }
-    if (this->Functions_set_button_ != nullptr) {
-        this->warn_if_capability_denied_(ModelCapability::HARDWARE_SETTINGS_WRITES, "functions_set_button");
-    }
 
     // Restore a previously-saved HEAT_COOL band (opt-in) before the first settings read,
     // so the profile reconciliation keeps HEAT_COOL instead of falling back to AUTO.
@@ -139,6 +118,7 @@ void CN105Climate::loop() {
     // Do not let a busy RX stream starve pending writes/cycles. A frame may be
     // decoded here, but the write/cycle logic below still runs this iteration.
     this->processInput();
+    this->update_communication_diagnostics();
 
     // As long as the connection is not successful, we do not launch ANY cycle/write (otherwise it short-circuits the delay).
     if (!this->isHeatpumpConnected()) {
@@ -261,10 +241,6 @@ void CN105Climate::set_update_interval(uint32_t update_interval) {
 void CN105Climate::dump_config() {
     LOG_CLIMATE("", "CN105 Climate", this);
     ESP_LOGCONFIG(TAG, "  Protocol Profile: %s (0x%02X)", this->profile_->name(), this->profile_->id());
-    if (!this->model_name_.empty()) {
-        ESP_LOGCONFIG(TAG, "  Model: %s (%s, strict=%s)", this->model_name_.c_str(),
-                      this->capability_source_.c_str(), YESNO(this->strict_capabilities_));
-    }
     ESP_LOGCONFIG(TAG, "  UART Port: %d (TX: %d, RX: %d)", this->uart_port_, this->tx_pin_, this->rx_pin_);
     ESP_LOGCONFIG(TAG, "  Update Interval: %" PRIu32 " ms", this->update_interval_);
     ESP_LOGCONFIG(TAG, "  Debounce Delay: %" PRIu32 " ms", this->debounce_delay_);
@@ -279,6 +255,12 @@ void CN105Climate::dump_config() {
     const climate::ClimateTraits traits = this->get_traits();
     ESP_LOGCONFIG(TAG, "  BOOST setpoint limits: %.1f C .. %.1f C",
                   traits.get_visual_min_temperature(), traits.get_visual_max_temperature());
+    ESP_LOGCONFIG(TAG, "  Presets: NONE=%s BOOST=%s SLEEP=%s ECO=%s AWAY=%s",
+                  YESNO(traits.supports_preset(climate::CLIMATE_PRESET_NONE)),
+                  YESNO(traits.supports_preset(climate::CLIMATE_PRESET_BOOST)),
+                  YESNO(traits.supports_preset(climate::CLIMATE_PRESET_SLEEP)),
+                  YESNO(traits.supports_preset(climate::CLIMATE_PRESET_ECO)),
+                  YESNO(traits.supports_preset(climate::CLIMATE_PRESET_AWAY)));
     ESP_LOGCONFIG(TAG, "  Away Temperature: %.1f C", this->away_temperature_);
     ESP_LOGCONFIG(TAG, "  Remote Temp Timeout: %" PRIu32 " ms", this->remote_temp_timeout_);
     ESP_LOGCONFIG(TAG, "  Remote Temp Keep-Alive: %" PRIu32 " ms", this->remote_temp_keepalive_interval_ms_);
@@ -292,6 +274,7 @@ void CN105Climate::dump_config() {
     LOG_BINARY_SENSOR("  ", "Filter Dirty", this->filter_dirty_sensor_);
     LOG_BINARY_SENSOR("  ", "Coil Drying Active", this->coil_drying_sensor_);
     LOG_BINARY_SENSOR("  ", "Remote Temperature Active", this->remote_temp_sensor_);
+    LOG_BINARY_SENSOR("  ", "Communication Connected", this->communication_connected_sensor_);
 
     LOG_SENSOR("  ", "Compressor Frequency", this->compressor_frequency_sensor_);
     LOG_SENSOR("  ", "Input Power", this->input_power_sensor_);
@@ -305,6 +288,10 @@ void CN105Climate::dump_config() {
     LOG_SENSOR("  ", "Checksum Errors", this->checksum_error_sensor_);
     LOG_SENSOR("  ", "Packet Drops", this->packet_drop_sensor_);
     LOG_SENSOR("  ", "Retransmissions", this->retransmission_sensor_);
+    LOG_SENSOR("  ", "Last Status Age", this->last_status_age_sensor_);
+    LOG_SENSOR("  ", "Invalid Frames", this->invalid_frame_count_sensor_);
+    LOG_SENSOR("  ", "Response Timeouts", this->response_timeout_count_sensor_);
+    LOG_SENSOR("  ", "Queue Rejections", this->queue_rejection_count_sensor_);
 
     LOG_TEXT_SENSOR("  ", "Stage", this->stage_sensor_);
     LOG_TEXT_SENSOR("  ", "Sub Mode", this->Sub_mode_sensor_);
