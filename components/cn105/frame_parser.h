@@ -24,13 +24,25 @@ namespace cn105_protocol {
 
 class FrameParser {
 public:
+    static constexpr uint32_t PARTIAL_FRAME_TIMEOUT_MS = 150;
+
     FrameParser() { reset(); }
+
+    void set_now(uint32_t now_ms) { current_now_ms_ = now_ms; has_now_ = true; }
+
+    void set_expected_profile(uint8_t id) { expected_profile_ = id; }
 
     /// Feed one byte from the UART stream.
     /// After each call, check frame_complete() to see if a full frame is ready.
     void feed(uint8_t byte) {
+        if (has_now_) last_byte_ms_ = current_now_ms_;
+
         if (!found_start_) {
             if (byte == 0xFC) {
+                if (resync_pending_) {
+                    ++resync_count_;
+                    resync_pending_ = false;
+                }
                 found_start_ = true;
                 bytes_read_ = 0;
                 buffer_[bytes_read_++] = byte;
@@ -42,7 +54,8 @@ public:
         // Overflow protection
         if (bytes_read_ >= MAX_DATA_BYTES) {
             invalid_frame_ = true;
-            reset();
+            resync_pending_ = true;
+            reset_state_();
             return;
         }
 
@@ -57,20 +70,52 @@ public:
             // Total frame = 5 (header) + data_length + 1 (checksum)
             if ((data_length_ + 6) > MAX_DATA_BYTES) {
                 invalid_frame_ = true;
-                reset();
+                resync_pending_ = true;
+                reset_state_();
                 return;
             }
         }
 
         // Check if we have a complete frame
-        // Complete when bytes_read_ == 5 (header) + data_length_ (payload) + 1 (checksum) - 1 (0-indexed)
         if (data_length_ >= 0 && bytes_read_ == data_length_ + 5) {
-            // Frame is complete (checksum byte is at buffer_[bytes_read_])
             checksum_byte_ = byte;
             frame_complete_ = true;
+            if (expected_profile_ != 0 && buffer_[3] != expected_profile_) {
+                invalid_frame_ = true;
+                resync_pending_ = true;
+                reset_state_();
+                return;
+            }
         } else {
             bytes_read_++;
         }
+    }
+
+    /// Returns true and marks sticky partial timeout if a started incomplete
+    /// frame has no byte for more than PARTIAL_FRAME_TIMEOUT_MS.
+    bool check_timeout(uint32_t now_ms) {
+        set_now(now_ms);
+        if (!found_start_ || frame_complete_) return false;
+        if (!has_now_) return false;
+        if ((now_ms - last_byte_ms_) > PARTIAL_FRAME_TIMEOUT_MS) {
+            partial_timeout_ = true;
+            resync_pending_ = true;
+            reset_state_();
+            return true;
+        }
+        return false;
+    }
+
+    bool consume_partial_timeout() {
+        const bool v = partial_timeout_;
+        partial_timeout_ = false;
+        return v;
+    }
+
+    uint32_t consume_resync_count() {
+        const uint32_t v = resync_count_;
+        resync_count_ = 0;
+        return v;
     }
 
     /// True when the parser discarded bytes because a frame was malformed.
@@ -84,12 +129,10 @@ public:
 
     /// Reset the parser to accept a new frame.
     void reset() {
-        found_start_ = false;
-        frame_complete_ = false;
-        bytes_read_ = 0;
-        data_length_ = -1;
-        command_ = 0;
-        checksum_byte_ = 0;
+        reset_state_();
+        invalid_frame_ = false;
+        partial_timeout_ = false;
+        resync_pending_ = false;
     }
 
     /// True when a complete frame (header + payload + checksum) has been received.
@@ -132,6 +175,15 @@ public:
     }
 
 private:
+    void reset_state_() {
+        found_start_ = false;
+        frame_complete_ = false;
+        bytes_read_ = 0;
+        data_length_ = -1;
+        command_ = 0;
+        checksum_byte_ = 0;
+    }
+
     uint8_t buffer_[MAX_DATA_BYTES]{};
     bool found_start_ = false;
     bool frame_complete_ = false;
@@ -140,6 +192,14 @@ private:
     uint8_t command_ = 0;
     uint8_t checksum_byte_ = 0;
     bool invalid_frame_ = false;
+
+    uint32_t current_now_ms_ = 0;
+    uint32_t last_byte_ms_ = 0;
+    bool has_now_ = false;
+    bool partial_timeout_ = false;
+    uint32_t resync_count_ = 0;
+    bool resync_pending_ = false;
+    uint8_t expected_profile_ = 0;
 };
 
 } // namespace cn105_protocol

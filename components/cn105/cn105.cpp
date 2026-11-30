@@ -1,6 +1,7 @@
 
 #include "cn105.h"
 #include <algorithm>
+#include <cstdio>
 #ifdef USE_ESP32
 #include <driver/uart.h>
 #include <driver/gpio.h>
@@ -30,6 +31,7 @@ void CN105Climate::transition_to_(DriverState next) {
     if (state_ == next) return;
     ESP_LOGI("FSM", "State: %s -> %s", driver_state_to_str(state_), driver_state_to_str(next));
     state_ = next;
+    this->publish_connection_state_();
 }
 
 
@@ -390,6 +392,10 @@ void CN105Climate::setupUART() {
 
 }
 
+void CN105Climate::publish_connection_state_() {
+    publish_text_if_changed(this->connection_state_sensor_, driver_state_to_str(this->state_));
+}
+
 void CN105Climate::setHeatpumpConnected(bool state) {
     if (state) {
         this->transition_to_(DriverState::CONNECTED);
@@ -397,6 +403,7 @@ void CN105Climate::setHeatpumpConnected(bool state) {
         this->transition_to_(DriverState::DISCONNECTED);
     }
     publish_binary_if_changed(this->connection_sensor_, state);
+    this->publish_connection_state_();
     if (this->hp_uptime_connection_sensor_ != nullptr) {
         if (state) {
             this->hp_uptime_connection_sensor_->start();
@@ -431,14 +438,15 @@ void CN105Climate::reconnectUART() {
 void CN105Climate::reconnectIfConnectionLost() {
 
     long reconnectTimeMs = CUSTOM_MILLIS - this->lastReconnectTimeMs;
+    const uint32_t retry_ms = this->reconnect_interval_ms_ > 0 ? this->reconnect_interval_ms_ : this->update_interval_;
 
-    if (reconnectTimeMs < this->update_interval_) {
+    if (reconnectTimeMs < static_cast<long>(retry_ms)) {
         return;
     }
 
     if (!this->isHeatpumpConnectionActive()) {
         long connectTimeMs = CUSTOM_MILLIS - this->lastConnectRqTimeMs;
-        if (connectTimeMs > this->update_interval_) {
+        if (connectTimeMs > static_cast<long>(retry_ms)) {
             long lrTimeMs = CUSTOM_MILLIS - this->lastResponseMs;
             ESP_LOGW(TAG, "Heatpump has not replied for %ld s", lrTimeMs / 1000);
             ESP_LOGI(TAG, "We think Heatpump is not connected anymore..");
@@ -450,14 +458,8 @@ void CN105Climate::reconnectIfConnectionLost() {
 
 bool CN105Climate::isHeatpumpConnectionActive() {
     long lrTimeMs = CUSTOM_MILLIS - this->lastResponseMs;
-
-    // if (lrTimeMs > MAX_DELAY_RESPONSE_FACTOR * this->update_interval_) {
-    //     ESP_LOGV(TAG, "Heatpump has not replied for %ld s", lrTimeMs / 1000);
-    //     ESP_LOGV(TAG, "We think Heatpump is not connected anymore..");
-    //     this->disconnectUART();
-    // }
-
-    return  (lrTimeMs < MAX_DELAY_RESPONSE_FACTOR * this->update_interval_);
+    const uint32_t timeout_ms = this->connection_timeout_ms_ > 0 ? this->connection_timeout_ms_ : (MAX_DELAY_RESPONSE_FACTOR * this->update_interval_);
+    return (lrTimeMs < static_cast<long>(timeout_ms));
 }
 
 void CN105Climate::force_low_level_uart_reinit() {
@@ -587,6 +589,74 @@ void CN105Climate::increment_queue_rejections() {
     }
 }
 
+void CN105Climate::increment_partial_frame_timeouts() {
+    this->partial_frame_timeout_count_++;
+    if (this->partial_frame_timeout_count_sensor_ != nullptr) {
+        this->partial_frame_timeout_count_sensor_->publish_state(this->partial_frame_timeout_count_);
+    }
+}
+
+void CN105Climate::increment_resyncs() {
+    this->resync_count_++;
+    if (this->resync_count_sensor_ != nullptr) {
+        this->resync_count_sensor_->publish_state(this->resync_count_);
+    }
+}
+
+void CN105Climate::increment_unacked_writes() {
+    this->unacked_write_count_++;
+    if (this->unacked_write_count_sensor_ != nullptr) {
+        this->unacked_write_count_sensor_->publish_state(this->unacked_write_count_);
+    }
+}
+
+void CN105Climate::publish_disabled_requests_() {
+    if (this->disabled_requests_sensor_ == nullptr) return;
+    publish_text_if_changed(this->disabled_requests_sensor_, this->scheduler_.disabled_requests());
+}
+
+void CN105Climate::record_energy_counter_(uint16_t value) {
+    if (this->energy_counter_rollover_sensor_ == nullptr) {
+        this->last_energy_counter_ = value;
+        this->energy_counter_initialized_ = true;
+        return;
+    }
+    if (this->energy_counter_initialized_ && value < this->last_energy_counter_) {
+        publish_binary_if_changed(this->energy_counter_rollover_sensor_, true);
+    } else {
+        publish_binary_if_changed(this->energy_counter_rollover_sensor_, false);
+    }
+    this->last_energy_counter_ = value;
+    this->energy_counter_initialized_ = true;
+}
+
+void CN105Climate::publish_raw_payload_(uint8_t code) {
+    text_sensor::TextSensor* target = nullptr;
+    switch (code) {
+    case 0x02: target = this->raw_02_sensor_; break;
+    case 0x05: target = this->raw_05_sensor_; break;
+    case 0x06: target = this->raw_06_sensor_; break;
+    case 0x09: target = this->raw_09_sensor_; break;
+    case 0x42: target = this->raw_42_sensor_; break;
+    default: return;
+    }
+    if (target == nullptr) return;
+    const uint32_t now = CUSTOM_MILLIS;
+    if ((now - this->last_raw_publish_ms_[code]) < 1000U) return;
+    this->last_raw_publish_ms_[code] = now;
+
+    const int len = this->parser_.data_length();
+    std::string hex;
+    hex.reserve(static_cast<size_t>(len) * 3);
+    char buf[4];
+    for (int i = 0; i < len; ++i) {
+        std::snprintf(buf, sizeof(buf), "%02X", this->data[i]);
+        if (!hex.empty()) hex += ' ';
+        hex += buf;
+    }
+    publish_text_if_changed(target, hex);
+}
+
 void CN105Climate::note_status_report() {
     this->has_status_report_ = true;
     this->last_status_ms_ = CUSTOM_MILLIS;
@@ -594,11 +664,18 @@ void CN105Climate::note_status_report() {
 }
 
 void CN105Climate::update_communication_diagnostics() {
+    const uint32_t now = CUSTOM_MILLIS;
+    if (this->awaiting_write_ack_ &&
+        (now - this->awaiting_write_ack_ms_) > 3000U) {
+        this->awaiting_write_ack_ = false;
+        this->increment_unacked_writes();
+    }
+
     uint32_t age_s = 0;
     bool connected = false;
 
     if (this->has_status_report_) {
-        const uint32_t age_ms = CUSTOM_MILLIS - this->last_status_ms_;
+        const uint32_t age_ms = now - this->last_status_ms_;
         age_s = age_ms / 1000U;
         // Three polling intervals without a 0x06 report is enough to call the
         // data link stale, independently of the handshake FSM.
@@ -609,8 +686,9 @@ void CN105Climate::update_communication_diagnostics() {
     publish_binary_if_changed(this->communication_connected_sensor_, connected);
 
     if (this->last_status_age_sensor_ != nullptr &&
-        (CUSTOM_MILLIS - this->last_status_age_publish_ms_) >= 1000U) {
+        (now - this->last_status_age_publish_ms_) >= 1000U) {
         publish_sensor_if_changed(this->last_status_age_sensor_, static_cast<float>(age_s));
-        this->last_status_age_publish_ms_ = CUSTOM_MILLIS;
+        this->last_status_age_publish_ms_ = now;
     }
+    this->publish_disabled_requests_();
 }

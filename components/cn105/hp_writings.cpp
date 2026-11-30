@@ -94,6 +94,16 @@ void CN105Climate::prepareSetPacket(uint8_t* packet, int length) {
     }
 }
 
+static uint8_t pending_write_priority_(PendingWriteKind kind) {
+    switch (kind) {
+    case PendingWriteKind::SETTINGS: return 3;
+    case PendingWriteKind::RUN_STATES: return 2;
+    case PendingWriteKind::REMOTE_TEMP: return 1;
+    case PendingWriteKind::GENERAL:
+    default: return 0;
+    }
+}
+
 bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, bool checkIsActive,
                                           PendingWriteKind kind, float value) {
     if (length <= 0 || length > PACKET_LEN) {
@@ -116,26 +126,59 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
         break;
     }
 
-    // A newer user intent gets a new generation token. Never keep a second
-    // copy of the exact same pending command in the bounded FIFO.
-    for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
-        const PendingWrite& queued = this->pending_writes_[i];
-        if (queued.kind == kind && queued.generation == generation &&
+    // Newest generation coalesces older queued writes for the same kind.
+    for (uint8_t i = 0; i < this->pending_write_count_; ) {
+        PendingWrite& queued = this->pending_writes_[i];
+        bool same_kind = queued.kind == kind;
+        bool older_generation =
+            (kind == PendingWriteKind::SETTINGS || kind == PendingWriteKind::RUN_STATES) &&
+            same_kind && queued.generation != generation;
+        bool coalesce_remote_temp = (kind == PendingWriteKind::REMOTE_TEMP) && same_kind;
+        bool exact_duplicate = same_kind && queued.generation == generation &&
             queued.length == length && queued.check_is_active == checkIsActive &&
             std::fabs(queued.value - value) < 0.001f &&
-            std::memcmp(queued.bytes, packet, static_cast<size_t>(length)) == 0) {
+            std::memcmp(queued.bytes, packet, static_cast<size_t>(length)) == 0;
+        if (exact_duplicate) {
             ESP_LOGD(TAG, "Duplicate deferred %s write already queued; not adding another",
                      kind == PendingWriteKind::SETTINGS ? "settings" :
                      kind == PendingWriteKind::RUN_STATES ? "run-state" : "packet");
             return true;
         }
+        if (older_generation || coalesce_remote_temp) {
+            for (uint8_t j = i + 1; j < this->pending_write_count_; ++j) {
+                this->pending_writes_[j - 1] = this->pending_writes_[j];
+            }
+            --this->pending_write_count_;
+            this->pending_writes_[this->pending_write_count_] = PendingWrite{};
+            continue;
+        }
+        ++i;
     }
 
     if (this->pending_write_count_ >= MAX_PENDING_WRITES) {
-        ESP_LOGE(TAG, "Pending write queue full (%u entries), dropping new packet",
-                 static_cast<unsigned>(this->pending_write_count_));
-        this->increment_queue_rejections();
-        return false;
+        // Drop lowest-priority oldest entry to make room for higher-priority new write.
+        int drop_idx = -1;
+        uint8_t new_prio = pending_write_priority_(kind);
+        for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
+            uint8_t prio = pending_write_priority_(this->pending_writes_[i].kind);
+            if (prio < new_prio) {
+                if (drop_idx < 0 || prio < pending_write_priority_(this->pending_writes_[drop_idx].kind)) {
+                    drop_idx = i;
+                }
+            }
+        }
+        if (drop_idx < 0) {
+            ESP_LOGE(TAG, "Pending write queue full (%u entries), dropping new packet",
+                     static_cast<unsigned>(this->pending_write_count_));
+            this->increment_queue_rejections();
+            return false;
+        }
+        this->expire_pending_write_(this->pending_writes_[drop_idx]);
+        for (uint8_t j = static_cast<uint8_t>(drop_idx) + 1; j < this->pending_write_count_; ++j) {
+            this->pending_writes_[j - 1] = this->pending_writes_[j];
+        }
+        --this->pending_write_count_;
+        this->pending_writes_[this->pending_write_count_] = PendingWrite{};
     }
 
     PendingWrite& entry = this->pending_writes_[this->pending_write_count_++];
@@ -214,6 +257,16 @@ bool CN105Climate::write_packet_now_(uint8_t* packet, int length) {
         this->get_hw_serial_()->write_byte((uint8_t)packet[i]);
     }
 
+    // Track set-packet ACKs (0x41). Info requests and connect handshakes have
+    // their own response/timeout semantics.
+    if (length > 1 && packet[1] == 0x41) {
+        if (this->awaiting_write_ack_) {
+            this->increment_unacked_writes();
+        }
+        this->awaiting_write_ack_ = true;
+        this->awaiting_write_ack_ms_ = CUSTOM_MILLIS;
+    }
+
     // Prevent sending wantedSettings too soon after writing for example the remote temperature update packet
     this->lastSend = CUSTOM_MILLIS;
     return true;
@@ -235,7 +288,7 @@ bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
     ESP_LOGW(TAG, "could not write as asked, because UART is not connected");
     this->increment_retransmissions();
     if (this->state_ != DriverState::CONNECTING &&
-        (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->update_interval_) {
+        (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->reconnect_interval_ms_) {
         this->reconnectUART();
     } else {
         ESP_LOGD(TAG, "Connection/handshake already in progress; keeping handshake intact");
@@ -290,22 +343,66 @@ void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t ge
 }
 
 void CN105Climate::try_write_pending_packet() {
-    PendingWrite entry{};
-    if (!this->dequeue_pending_write_(entry)) return;
+    const uint32_t now = CUSTOM_MILLIS;
 
-    if ((CUSTOM_MILLIS - entry.created_ms) >= PENDING_WRITE_TTL_MS) {
-        this->expire_pending_write_(entry);
-    } else {
-        const bool ready = this->isUARTReady_() &&
-            (!entry.check_is_active || this->isHeatpumpConnectionActive());
-        if (!ready) {
-            // Preserve FIFO order, but only until the bounded lifetime ends.
-            this->requeue_pending_write_(entry);
+    // Expire stale entries first.
+    for (uint8_t i = 0; i < this->pending_write_count_; ) {
+        if ((now - this->pending_writes_[i].created_ms) >= PENDING_WRITE_TTL_MS) {
+            PendingWrite expired = this->pending_writes_[i];
+            for (uint8_t j = i + 1; j < this->pending_write_count_; ++j) {
+                this->pending_writes_[j - 1] = this->pending_writes_[j];
+            }
+            --this->pending_write_count_;
+            this->pending_writes_[this->pending_write_count_] = PendingWrite{};
+            this->expire_pending_write_(expired);
+            continue;
+        }
+        ++i;
+    }
+
+    if (this->pending_write_count_ == 0) return;
+
+    const bool uart_ready = this->isUARTReady_();
+    const bool hp_active = this->isHeatpumpConnectionActive();
+
+    int best_idx = -1;
+    uint8_t best_prio = 0;
+    for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
+        const PendingWrite& e = this->pending_writes_[i];
+        const bool writable = uart_ready && (!e.check_is_active || hp_active);
+        if (!writable) {
+            // Un-writable noncritical entries must not block the head of queue.
+            // Critical entries (SETTINGS/RUN_STATES) remain pending.
+            if (e.kind == PendingWriteKind::SETTINGS || e.kind == PendingWriteKind::RUN_STATES) {
+                continue;
+            }
+            // Skip noncritical unwritable for now; try others.
+            continue;
+        }
+        const uint8_t prio = pending_write_priority_(e.kind);
+        if (best_idx < 0 || prio > best_prio) {
+            best_idx = i;
+            best_prio = prio;
+        }
+    }
+
+    if (best_idx < 0) {
+        // Nothing writable now. If connection is down, kick reconnect.
+        if (!uart_ready || !hp_active) {
             if (this->state_ != DriverState::CONNECTING &&
-                (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->update_interval_) {
+                (CUSTOM_MILLIS - this->lastReconnectTimeMs) >= this->reconnect_interval_ms_) {
                 this->reconnectUART();
             }
-        } else if (this->write_packet_now_(entry.bytes, entry.length)) {
+        }
+    } else {
+        PendingWrite entry = this->pending_writes_[best_idx];
+        for (uint8_t j = static_cast<uint8_t>(best_idx) + 1; j < this->pending_write_count_; ++j) {
+            this->pending_writes_[j - 1] = this->pending_writes_[j];
+        }
+        --this->pending_write_count_;
+        this->pending_writes_[this->pending_write_count_] = PendingWrite{};
+
+        if (this->write_packet_now_(entry.bytes, entry.length)) {
             this->finish_write_(entry.kind, entry.value, entry.generation);
         } else {
             // A failed bus write must not create an endless retry chain.

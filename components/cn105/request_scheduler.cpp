@@ -29,6 +29,7 @@ void RequestScheduler::disable_request(uint8_t code) {
     for (auto& req : requests_) {
         if (req.code == code) {
             req.disabled = true;
+            req.failure_kind = InfoRequest::FAILURE_PERMANENT;
             break;
         }
     }
@@ -38,9 +39,37 @@ void RequestScheduler::enable_request(uint8_t code) {
     for (auto& req : requests_) {
         if (req.code == code) {
             req.disabled = false;
+            req.failures = 0;
+            req.failure_kind = InfoRequest::FAILURE_NONE;
             break;
         }
     }
+}
+
+void RequestScheduler::reenable_temporary_failures() {
+    for (auto& req : requests_) {
+        if (req.disabled && req.failure_kind == InfoRequest::FAILURE_TEMPORARY) {
+            req.disabled = false;
+            req.failures = 0;
+            req.failure_kind = InfoRequest::FAILURE_NONE;
+            req.awaiting = false;
+            ESP_LOGI(LOG_CYCLE_TAG, "Re-enabling temporarily disabled %s (0x%02X)",
+                     req.description, req.code);
+        }
+    }
+}
+
+std::string RequestScheduler::disabled_requests() const {
+    std::string out;
+    for (const auto& req : requests_) {
+        if (req.disabled && req.failure_kind == InfoRequest::FAILURE_TEMPORARY) {
+            if (!out.empty()) out += ",";
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "0x%02X", req.code);
+            out += buf;
+        }
+    }
+    return out.empty() ? std::string("none") : out;
 }
 
 void RequestScheduler::timer_bypass(uint8_t code) {
@@ -102,14 +131,14 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
                         r.awaiting = false;
                         r.failures++;
                         if (ctx != nullptr) {
-                            ctx->increment_packet_drops();
                             ctx->increment_response_timeouts();
                         }
                         ESP_LOGW(LOG_CYCLE_TAG, "Soft timeout for %s (0x%02X), failures: %d",
                             r.description, r.code, r.failures);
                         if (r.failures >= r.maxFailures) {
                             r.disabled = true;
-                            ESP_LOGW(LOG_CYCLE_TAG, "%s (0x%02X) disabled (not supported)",
+                            r.failure_kind = InfoRequest::FAILURE_TEMPORARY;
+                            ESP_LOGW(LOG_CYCLE_TAG, "%s (0x%02X) temporarily disabled after soft timeouts",
                                 r.description, r.code);
                         }
                         this->send_next_after(code_copy, ctx);

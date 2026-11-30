@@ -16,20 +16,16 @@ The benefits include fully local control over your heat pump system, without rel
 
 ### New Features
 
-- Support Fahrenheit users better by mapping unit conversions to Mitsubishi's "creative" math, ensuring that HomeAssistant and external thermostats stay in sync. Thanks [@ams2990](https://github.com/ams2990) and [@dsstewa](https://github.com/dsstewa)!
-- Support the MSZ-A24NA setpoint table using a unique bytecode-to-Celsius mapping. Enable with `msz_a24na_setpoint_table: true`. Thanks [@GraphicHealer](https://github.com/GraphicHealer)!
-- Additional components for supported units: vane orientation (fully supporting the Swicago map), compressor frequency for energy monitoring, and i-see sensor.
-- Additional diagnostic sensors for understanding the behavior of the indoor units while in AUTO mode.
-- Additional sensors for power usage and outdoor temperature (not supported by all units).
-- Code is divided into distinct concerns for better readability.
-- Extensive logging for easier troubleshooting and development.
-- Ongoing refactoring to further improve the code quality.
-- Enhanced UART communication with the Heatpump to eliminate delays in the ESPHome loop(), which was a limitation of the original [SwiCago library](https://github.com/SwiCago/HeatPump).
-- Byte-by-byte reading within the loop() function ensures no data loss or lag, as the component continuously reads without blocking ESPHome.
-- UART writes are followed by non-blocking reads. The responses are accumulated byte-by-byte in the loop() method and processed when complete, allowing command stacking without delays for a more responsive UI.
-- Support for Lossnay heat recovery ventilation systems
-- Climate presets: `BOOST` (full fan for `boost_duration`, 15 minutes by default), `SLEEP` (quiet fan + night mode), and `ECO` (low fan, night mode cleared), plus a `defrost_sensor` diagnostic entity.
-- YAML-configurable custom fan modes. Only `FULL` is currently implemented and is advertised by default; BOOST relies on it.
+- **YAML-driven capability selection** through `supports.*` (modes, fan speeds, presets, custom fan modes, vane type, dual setpoint). The old `model:`, `capabilities:`, and `strict_capabilities:` keys are gone; see [Migrating from model manifests](#migrating-from-model-manifests).
+- **Four climate presets**: `BOOST` (full capacity + `FULL` fan for `boost_duration`, 15 minutes by default, with a runtime `boost_duration_select`), `SLEEP` (quiet fan + night mode), `ECO` (low fan, night mode cleared), and `AWAY` (freeze protection at `away_temperature` with automatic restore). `BOOST` restores the mode it started from, including `OFF`; see [Climate presets](#climate-presets).
+- **Native five-speed fan** support for units with Quiet + 1..4 steps via `native_five_speed_fan`.
+- **Hardware timer diagnostics** (`timer_mode_sensor`, `on_timer_sensor`, `off_timer_sensor` and the set/remaining-minute sensors) and post-cooling **coil drying** (`coil_drying_switch`, `coil_drying_sensor`).
+- **Communication diagnostics**: connection-state FSM text sensor, data-link health plus timeout/resync/queue counters, and throttled raw `0x62` payload text sensors (`raw_02_sensor`, `raw_05_sensor`, `raw_06_sensor`, `raw_09_sensor`, `raw_42_sensor`) for reverse-engineering unknown bytes.
+- **Scheduler recovery**: priority-ordered deferred writes with newest-generation coalescing, and INFO requests temporarily disabled after soft timeouts that are re-enabled after a successful handshake/reconnect.
+- Fahrenheit compatibility using Mitsubishi's "creative" conversion tables (`standard`, `alt`, `msz_a24na`) and the `msz_a24na_setpoint_table` byte mapping, keeping Home Assistant and external thermostats in sync. Thanks [@ams2990](https://github.com/ams2990), [@dsstewa](https://github.com/dsstewa), and [@GraphicHealer](https://github.com/GraphicHealer)!
+- Additional entities for supported units: vane orientation (full SwiCago map), compressor frequency, i-see sensor, input power, outdoor temperature, and diagnostic sensors for AUTO-mode behavior.
+- Enhanced, non-blocking UART communication: byte-by-byte reads and writes in `loop()` with command stacking and no delays in the ESPHome loop, a limitation of the original [SwiCago library](https://github.com/SwiCago/HeatPump).
+- Extensive logging with granular log tags for troubleshooting and development, plus Lossnay heat recovery ventilation support.
 
 ### Retained Features
 
@@ -104,7 +100,7 @@ The indoor unit also supplies 5V on CN105. The ESP32 can be powered from that 5V
 
 #### Circuit diagram
 
-The diagram below shows a Seeed Studio XIAO ESP32-C6 with a 4-channel bidirectional level shifter. The same wiring applies to other ESP32 boards: use that board's `5V`, `GND`, `3V3`, UART TX, and UART RX pins (and match `tx_pin` / `rx_pin` in your ESPHome YAML).
+The diagram below shows a Seeed Studio XIAO ESP32-S3 (the tested board) with a 4-channel bidirectional level shifter. The same wiring applies to other ESP32 boards: use that board's `5V`, `GND`, `3V3`, UART TX, and UART RX pins (and match `tx_pin` / `rx_pin` in your ESPHome YAML). The XIAO ESP32-C6 variant is untested here.
 
 ![CN105 to ESP32 via bidirectional level shifter. The ESP32 5V pin is powered from the CN105 5V supply.](docs/cn105-esp32-level-shifter.png)
 
@@ -368,13 +364,16 @@ Unsupported preset calls are ignored instead of changing the unit. Lossnay units
 | Preset  | Behavior |
 | ------- | -------- |
 | `NONE`  | Clears any active preset. If night mode was enabled by `SLEEP`, it is sent to the indoor unit as OFF. |
-| `BOOST` | Saves the current setpoint and fan mode, powers the unit ON if currently `OFF`, forces full capacity + `FULL` fan, and automatically restores the previous state after `boost_duration` (15 minutes by default). Selecting another preset restores the saved state immediately; turning `OFF` or manually overriding fan/temperature cancels the boost timer without reverting your manual change. |
+| `BOOST` | Saves the current mode (including `OFF`), setpoint, and fan mode, powers the unit ON if currently `OFF`, forces full capacity + `FULL` fan, and restores the saved mode/state after `boost_duration` (15 minutes by default) or when another preset is selected. |
 | `SLEEP` | Selects `QUIET` fan and enables Mitsubishi NIGHT MODE via the same run-state packet used by `night_mode_switch`. |
 | `ECO`   | Selects `LOW` fan and clears NIGHT MODE. |
 | `AWAY`  | Saves the current mode and setpoint, switches to `HEAT` at `away_temperature` (default `10.0 °C` freeze protection), and restores the previous mode (including `OFF`) and setpoint when exiting. |
 
 > [!NOTE]
 > `BOOST` requires the `FULL` custom fan mode. Validation rejects `supports.preset: [..., BOOST]` unless `supports.custom_fan_mode` includes `FULL`.
+
+> [!NOTE]
+> `BOOST` from `OFF` records `OFF` as the pre-BOOST mode and returns to `OFF` when the timer expires or BOOST is exited. During BOOST, a manual temperature change restores the pre-BOOST fan while keeping the new setpoint; a manual fan change restores the pre-BOOST setpoint while keeping the new fan. Selecting `OFF` cancels BOOST and stays `OFF`.
 
 #### Boost duration select
 
@@ -408,7 +407,10 @@ climate:
 
 #### Custom fan modes
 
-`supports.custom_fan_mode` advertises custom fan modes to Home Assistant. Only `FULL` is implemented today; other values are rejected at config validation time instead of being advertised and ignored. It defaults to `[FULL]` for backward compatibility, but may be set to `[]` on units where you do not want a custom fan mode. BOOST validation requires `FULL`.
+`supports.custom_fan_mode` advertises custom fan modes to Home Assistant. Only `FULL` is implemented today; other values are rejected at config validation time instead of being advertised and ignored. It defaults to `[FULL]` for backward compatibility.
+
+> [!IMPORTANT]
+> `supports.custom_fan_mode: []` **requires** also restricting `supports.preset` to a list without `BOOST`, for example `[NONE, SLEEP, ECO, AWAY]`. Validation rejects an empty custom-fan list while `BOOST` is advertised because BOOST depends on `FULL`.
 
 ```yaml
 climate:
@@ -433,10 +435,13 @@ These options are supported but left out of the short example above. They are us
 | `native_five_speed_fan` | Map indoor units with 5 native fan steps (Quiet + 1..4) so speed `3` maps to `MIDDLE` and speed `4` maps to `HIGH`. Default `false`. |
 | `power_unit_is_btu` | Set to `true` for models (e.g. some `MSZ-LN` firmware) that report raw input power in BTU/s and energy in kBTU instead of Watts and kWh/10. Default `false`. |
 | `level_shifter_enable_pin` | Optional GPIO output pin controlling the OE (output-enable) pin of a bidirectional logic level shifter. |
+| `connection_timeout` | Time without a successful CN105 handshake before the connection is declared lost. Default `20s`. This replaces deriving detection from `update_interval`, which remains the polling interval. |
+| `reconnect_interval` | Wait between reconnect attempts after a lost connection. Default `2s`, independent of `update_interval`. |
 | `supports.restore_setpoints` | Persist the synthetic `HEAT_COOL` dual-setpoint band (`mode`, `low`, `high`) to flash across reboots/OTAs. Default `false`. |
-| `error_code_translations` | Map a primary error code (`1`–`127`) to a human-readable string. Bit 7 of the protocol byte is only an availability flag and is stripped before lookup. |
+| `error_code_translations` | Map a primary error code (`1`–`127`) to a human-readable string. Bit 7 of the protocol byte is only an availability flag and is stripped before lookup. Used by `error_code_sensor`. |
+| `remote_temperature_control_sensor.temperature_margin` | Sub-option of `remote_temperature_control_sensor` (default `0.4 °C`): how closely the reported room temperature must match the active remote temperature for the sensor to read `true`. |
 | `supports.preset` | Limit advertised presets to the ones your unit supports. Allowed values are `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWAY`; `NONE` is added automatically if omitted. Defaults to the full list for backward compatibility. |
-| `supports.custom_fan_mode` | Advertise custom fan modes. Only `FULL` is implemented; `[]` disables custom fan modes when BOOST is not used. |
+| `supports.custom_fan_mode` | Advertise custom fan modes. Only `FULL` is implemented. `[]` disables custom fan modes, but **requires** `supports.preset` restricted to a list without `BOOST` (e.g. `[NONE, SLEEP, ECO, AWAY]`). |
 
 #### Additional optional switches & diagnostic sensors
 
@@ -447,19 +452,32 @@ These options are supported but left out of the short example above. They are us
 | `coil_drying_sensor` | `binary_sensor` | Indicates whether an anti-mold coil-drying cycle is currently active. |
 | `coil_drying_duration` / `coil_drying_fan_speed` / `coil_drying_vane` | config | Tune coil-drying duration (default `15min`), fan speed (`AUTO`, `QUIET`, `1`–`4` / `LOW`–`HIGH`), and vertical vane (`AUTO`, `↑↑`, `↑`, `—`, `↓`, `↓↓`, `SWING` or `UP_MAX`..`DOWN_MAX`). |
 | `timer_mode_sensor` / `on_timer_sensor` / `off_timer_sensor` | `text_sensor` / `sensor` | Expose hardware `0x05` timer mode (`NONE`, `OFF`, `ON`, `BOTH`) and remaining ON/OFF minutes. |
+| `on_timer_set_sensor` / `off_timer_set_sensor` / `on_timer_remaining_sensor` / `off_timer_remaining_sensor` | `sensor` | Diagnostic minutes for the configured ON/OFF timer setpoints and the remaining ON/OFF time; complements `on_timer_sensor` / `off_timer_sensor`. |
 | `filter_dirty_sensor` | `binary_sensor` | Exposes dirty-filter maintenance alert (`0x10` on heat pumps, `0x06` on Lossnay). |
 | `connection_status_sensor` | `binary_sensor` | Connectivity diagnostic indicating whether the CN105 handshake is currently `CONNECTED`. |
+| `connection_state_sensor` | `text_sensor` | Publishes the full connection FSM state: `BOOT`, `WAIT_WIFI`, `WAIT_GRACE`, `CONNECTING`, `CONNECTED`, or `DISCONNECTED`. Complements `connection_status_sensor`. |
 | `boost_duration_select` | `select` | Runtime BOOST duration selector with preset minute options. |
 | `boost_remaining_sensor` / `boost_remaining_time_sensor` | `sensor` / `text_sensor` | Remaining `BOOST` time in seconds or formatted `Xm YYs`. |
-| `checksum_error_sensor` / `packet_drop_sensor` / `retransmission_sensor` | `sensor` | Monotonic UART protocol health counters. |
+| `hp_uptime_connection_sensor` | `sensor` | Seconds since the current CN105 connection was established; resets to `0` while disconnected (polling sensor, default `60s`). |
+| `error_code_sensor` | `text_sensor` | Diagnostic text for the decoded error code from `0x04` responses; pair with `error_code_translations` for readable names. |
+| `functions_sensor` | `text_sensor` | Text status of Function Settings (ISU) reads/writes, including the returned code/value table. |
+| `functions_get_button` / `functions_set_button` | `button` | Configuration buttons that request the current Function Settings from the unit and write the configured code/value. |
+| `functions_set_code` / `functions_set_value` | `number` | Configuration numbers selecting the Function Settings code and value used by `functions_set_button`. |
+| `checksum_error_sensor` / `packet_drop_sensor` / `retransmission_sensor` | `sensor` | Monotonic UART protocol health counters. `packet_drop_sensor` counts physical/checksum/invalid-frame drops only — it is no longer incremented together with INFO timeouts. |
 | `communication_connected` | `binary_sensor` | `true` after a valid `0x06` status report and `false` when no status has arrived for three polling intervals (or before the first report). This is a data-link diagnostic, separate from the handshake `connection_status_sensor`. |
 | `last_status_age` | `sensor` | Seconds since the last valid `0x06` status report (`0` before the first one), published at most once per second. |
 | `invalid_frame_count` | `sensor` | Count of malformed frames (parser overflow/invalid length) and checksum-valid but truncated `0x62` payloads. |
-| `response_timeout_count` | `sensor` | Count of INFO requests that reached their soft timeout. |
+| `response_timeout_count` | `sensor` | Count of INFO soft timeouts only; it is no longer incremented together with `packet_drop_sensor`. |
+| `partial_frame_timeout_count` / `resync_count` / `unacked_write_count` | `sensor` | Recovery counters: partial-frame timeouts, UART resyncs, and writes that never received an ACK. |
+| `disabled_requests_sensor` | `text_sensor` | Comma-separated INFO request codes temporarily disabled after repeated soft timeouts (e.g. `0x04,0x42`), or `none`. Permanently unsupported requests are not listed. |
 | `queue_rejection_count` | `sensor` | Count of deferred writes rejected because the bounded queue was full or the packet was invalid. |
+| `raw_02_sensor` / `raw_05_sensor` / `raw_06_sensor` / `raw_09_sensor` / `raw_42_sensor` | `text_sensor` | Throttled (~1s) hex dumps of the raw `0x62` payload for that response code, for reverse-engineering unknown bytes. Keep these disabled unless you are investigating a unit. |
+| `energy_counter_rollover_sensor` | `binary_sensor` | `true` when the `0x06` energy counter decreases between reports (rollover or unknown counter width). |
 | `remote_temperature_control_sensor` | `binary_sensor` | Confirms whether the unit's reported room temp tracks the active remote temperature within `temperature_margin` (default `0.4 °C`). |
 
-Deferred writes have a 5-second lifetime. If the unit stays unreachable, the packet is dropped instead of being retried forever; settings and run-state entities are restored from the last reported state. Duplicate pending writes with the same generation token are suppressed.
+INFO requests disabled by temporary soft failures are automatically re-enabled after a successful handshake/reconnect; permanently unsupported requests stay disabled. `disabled_requests_sensor` lists only the temporarily disabled ones.
+
+Deferred writes use a bounded FIFO (4 entries) with a 5-second lifetime. If the unit stays unreachable, the packet is dropped instead of being retried forever; settings and run-state entities are restored from the last reported state. The queue is priority-ordered (settings > run-states > remote temperature > general), the newest generation coalesces older queued writes of the same kind (latest intent wins), and a noncritical entry that is not writable no longer blocks the head of the queue.
 
 ```yaml
 climate:
@@ -467,6 +485,8 @@ climate:
     id: hp
     uart_id: HP_UART
     uart_port: 2              # CN105 on GPIO16/GPIO17 (UART2) on many ESP32 dev boards
+    connection_timeout: 20s   # handshake loss detection; independent of update_interval
+    reconnect_interval: 2s    # delay between reconnect attempts
     boost_duration: 10min
     error_code_translations:
       11: "Indoor coil thermistor error"
@@ -481,11 +501,21 @@ climate:
       name: Invalid Frames
     response_timeout_count:
       name: Response Timeouts
+    connection_state_sensor:
+      name: Connection State
+    disabled_requests_sensor:
+      name: Disabled Requests
+    unacked_write_count:
+      name: Unacked Writes
     queue_rejection_count:
       name: Queue Rejections
 ```
 
 Enable only the modes, fan speeds, presets, and optional entities you have verified on your own unit. There are no built-in model manifests; the same component works across CN105 equipment through YAML capability selection.
+
+#### Migrating from model manifests
+
+`model:`, `capabilities:`, and `strict_capabilities:` were removed in the previous release. ESPHome config validation now emits an explicit `cv.invalid()` migration error for each of them instead of silently ignoring them. Move your per-unit selections to `supports.*` (`mode`, `fan_mode`, `preset`, `custom_fan_mode`, `swing_mode`, `horizontal_vane_mode`, `vane_type`, `dual_setpoint`, `restore_setpoints`) and to the individual optional entity keys shown above.
 
 #### Lossnay example
 
@@ -638,76 +668,62 @@ esphome:
   friendly_name: My Heatpump 1
 
 # For ESP8266 Devices
-
 #esp8266:
-
-# board: d1_mini
-
+#  board: d1_mini
+#
 #uart:
-
-# id: HP_UART
-
-# baud_rate: 2400
-
-# tx_pin: 1
-
-# rx_pin: 3
+#  id: HP_UART
+#  baud_rate: 2400
+#  tx_pin: 1
+#  rx_pin: 3
 
 # For ESP32 Devices
-
 esp32:
-board: esp32doit-devkit-v1
-framework:
-type: esp-idf
+  board: esp32doit-devkit-v1
+  framework:
+    type: esp-idf
 
 uart:
-id: HP_UART
-baud_rate: 2400
-tx_pin: GPIO17
-rx_pin: GPIO16
+  id: HP_UART
+  baud_rate: 2400
+  tx_pin: GPIO17
+  rx_pin: GPIO16
 
 external_components:
-
-- source: github://echavet/MitsubishiCN105ESPHome
+  - source: github://echavet/MitsubishiCN105ESPHome
 
 # Climate entity configuration
-
 climate:
-
-- platform: cn105
-  name: "My Heat Pump"
-  update_interval: 2s
+  - platform: cn105
+    id: hp
+    name: "My Heat Pump"
+    update_interval: 2s
 
 # Default logging level
-
 logger:
-
-# hardware_uart: UART1  # Uncomment on ESP8266 *and* ESP32 if UART0 is used by CN105 (see #725)
-
-level: INFO
+  # hardware_uart: UART1  # Uncomment on ESP8266 *and* ESP32 if UART0 is used by CN105 (see #725)
+  level: INFO
 
 # Enable Home Assistant API
-
 api:
-encryption:
-key: !secret api_key
+  encryption:
+    key: !secret api_key
 
 ota:
-platform: esphome # Required for ESPhome 2024.6.0 and greater
-password: !secret ota_password
+  platform: esphome # Required for ESPHome 2024.6.0 and greater
+  password: !secret ota_password
 
 wifi:
-ssid: !secret wifi_ssid
-password: !secret wifi_password
+  ssid: !secret ssid
+  password: !secret password
+  domain: !secret domain
 
-# Enable fallback hotspot (captive portal) in case wifi connection fails
-
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
     ssid: "Heatpump Fallback Hotspot"
     password: !secret fallback_password
 
 captive_portal:
-
 ```
 
 </details>
@@ -1427,9 +1443,9 @@ There are two split-vane configurations depending on your unit's hardware:
 | -------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `standard` (default) | Single motor per vane axis — standard behavior                                         | Most units                                                             |
 | `split_horizontal`   | Dual horizontal (wide) vane motors — both left/right wide-vane motors are synchronized | MSZ-GE24NA (confirmed by [@polskikrol](https://github.com/polskikrol)) |
-| `split_vertical`     | Dual vertical vane motors — **not implemented yet**, behaves like `standard`           | —                                                                      |
+| `split_vertical`     | Dual vertical vane motors — **not supported**; rejected by config validation           | —                                                                      |
 
-The older `horizontal_vanes: 2` option still works and is the same as `vane_type: split_horizontal`.
+The older `supports.horizontal_vanes: 2` option still works and is the same as `supports.vane_type: split_horizontal`.
 
 #### Example: Split Horizontal Vane Configuration
 
@@ -1458,7 +1474,7 @@ Some units (e.g. MSZ-LN, MSZ-FH, MSZ-EF) have separate left and right vertical v
 - The [mUART protocol docs](https://muart-group.github.io/developer/it-protocol/) state that both vanes update in sync and there is no known way to set them separately.
 - [Tasmota tested an MSZ-LN](https://github.com/arendst/Tasmota/pull/25027): the vane byte in the settings reply follows the right vane only, and moving the left vane with the remote changes nothing in that reply.
 
-`vane_type: split_vertical` is accepted for now, but it has no effect and ESPHome prints a warning when it is used. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/echavet/MitsubishiCN105ESPHome/issues/505).
+`supports.vane_type: split_vertical` is now rejected at config validation with a clear error; it was previously accepted with a warning but had no effect. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/echavet/MitsubishiCN105ESPHome/issues/505).
 
 ## Comparison with ESPHome Native `mitsubishi_cn105`
 

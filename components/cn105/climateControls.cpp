@@ -133,8 +133,8 @@ bool CN105Climate::processModeChange(const esphome::climate::ClimateCall& call) 
 bool CN105Climate::processTemperatureChange(const esphome::climate::ClimateCall& call) {
     const bool updated = this->profile_->process_temperature_change(call);
     if (updated && !call.get_preset().has_value() && this->boost_active_) {
-        ESP_LOGI("preset", "Manual temperature change during BOOST: cancelling BOOST timer");
-        this->clearActiveBoost_();
+        ESP_LOGI("preset", "Manual temperature change during BOOST: restoring pre-BOOST fan");
+        this->clearBoostRestoreFan_();
     }
     return updated;
 }
@@ -146,7 +146,8 @@ bool CN105Climate::processFanChange(const esphome::climate::ClimateCall& call) {
         this->fan_mode.reset();
         this->setFanSpeed("4");
         if (!call.get_preset().has_value() && this->boost_active_) {
-            this->clearActiveBoost_();
+            ESP_LOGI("preset", "Manual fan change during BOOST: restoring pre-BOOST setpoint");
+            this->clearBoostRestoreSetpoint_();
         }
         return true;
     }
@@ -158,8 +159,8 @@ bool CN105Climate::processFanChange(const esphome::climate::ClimateCall& call) {
     this->fan_mode = *call.get_fan_mode();
     this->controlFan();
     if (!call.get_preset().has_value() && this->boost_active_) {
-        ESP_LOGI("preset", "Manual fan change during BOOST: cancelling BOOST timer");
-        this->clearActiveBoost_();
+        ESP_LOGI("preset", "Manual fan change during BOOST: restoring pre-BOOST setpoint");
+        this->clearBoostRestoreSetpoint_();
     }
     return true;
 }
@@ -405,6 +406,17 @@ void CN105Climate::restorePreBoostState_() {
     this->update_boost_remaining_(0);
     this->preset = climate::CLIMATE_PRESET_NONE;
 
+    if (this->pre_boost_mode_ == climate::CLIMATE_MODE_OFF) {
+        this->mode = climate::CLIMATE_MODE_OFF;
+        this->controlMode();
+        this->markWantedSettingsPending();
+        this->publish_state();
+        return;
+    }
+
+    this->mode = this->pre_boost_mode_;
+    this->controlMode();
+
     if (this->pre_boost_had_custom_fan_ && !this->pre_boost_fan_mode_.empty()) {
         this->set_custom_fan_mode(this->pre_boost_fan_mode_.c_str());
         this->setFanSpeed("4");
@@ -428,7 +440,7 @@ void CN105Climate::restorePreBoostState_() {
     this->controlTemperature();
 
     // The timeout path does not go through control(), so mark the restore dirty
-    // or checkPendingWantedSettings() will never send it to the indoor unit.
+    // or checkPendingWantedSettings() will never send it to the heatpump.
     this->markWantedSettingsPending();
     this->publish_state();
 }
@@ -487,6 +499,36 @@ void CN105Climate::clearActiveBoost_() {
     this->preset = climate::CLIMATE_PRESET_NONE;
 }
 
+void CN105Climate::clearBoostRestoreFan_() {
+    if (!this->boost_active_) return;
+    this->clearActiveBoost_();
+    if (this->pre_boost_had_custom_fan_ && !this->pre_boost_fan_mode_.empty()) {
+        this->set_custom_fan_mode(this->pre_boost_fan_mode_.c_str());
+        this->setFanSpeed("4");
+    } else {
+        this->clear_custom_fan_mode();
+        this->fan_mode = this->pre_boost_std_fan_mode_;
+        this->controlFan();
+    }
+}
+
+void CN105Climate::clearBoostRestoreSetpoint_() {
+    if (!this->boost_active_) return;
+    this->clearActiveBoost_();
+    if (cn105_traits_requires_two_point(this->traits_)) {
+        if (!std::isnan(this->pre_boost_target_temperature_low_)) {
+            this->setTargetTemperatureLow(this->pre_boost_target_temperature_low_);
+        }
+        if (!std::isnan(this->pre_boost_target_temperature_high_)) {
+            this->setTargetTemperatureHigh(this->pre_boost_target_temperature_high_);
+        }
+    }
+    if (!std::isnan(this->pre_boost_target_temperature_)) {
+        this->setTargetTemperature(this->pre_boost_target_temperature_);
+    }
+    this->controlTemperature();
+}
+
 void CN105Climate::restorePreAwayState_() {
     if (!this->away_active_) return;
     this->away_active_ = false;
@@ -528,6 +570,7 @@ void CN105Climate::change_preset_(climate::ClimatePreset preset) {
     if (preset == climate::CLIMATE_PRESET_BOOST) {
         if (!this->boost_active_) {
             this->boost_active_ = true;
+            this->pre_boost_mode_ = this->mode;
             this->pre_boost_target_temperature_ = this->target_temperature;
             this->pre_boost_target_temperature_low_ = this->target_temperature_low;
             this->pre_boost_target_temperature_high_ = this->target_temperature_high;

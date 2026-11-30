@@ -39,6 +39,9 @@ add_executable(cn105_tests
     test_lossnay.cpp
     test_profiles.cpp
     test_frame_parser.cpp
+    test_frame_parser_timeout.cpp
+    test_temperature_roundtrip.cpp
+    test_scheduler_failure_kinds.cpp
     test_protocol.cpp
     test_localization.cpp
     test_dual_setpoint_recenter.cpp

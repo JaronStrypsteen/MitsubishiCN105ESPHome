@@ -15,6 +15,8 @@ bool CN105Climate::processInput(void) {
     // Return true only when a complete frame was processed. Merely consuming
     // bytes from a partial/noisy stream must not starve pending writes/cycles.
     bool processed_frame = false;
+    const uint32_t now = CUSTOM_MILLIS;
+    this->parser_.set_now(now);
     while (this->get_hw_serial_()->available()) {
         uint8_t inputData;
         if (this->get_hw_serial_()->read_byte(&inputData)) {
@@ -22,7 +24,14 @@ bool CN105Climate::processInput(void) {
             this->parser_.feed(inputData);
             if (this->parser_.consume_invalid_frame()) {
                 this->increment_invalid_frames();
+                this->increment_packet_drops();
             }
+            if (this->parser_.consume_partial_timeout()) {
+                this->increment_partial_frame_timeouts();
+                this->increment_packet_drops();
+            }
+            const uint32_t resyncs = this->parser_.consume_resync_count();
+            for (uint32_t i = 0; i < resyncs; ++i) this->increment_resyncs();
             if (this->parser_.frame_complete()) {
                 this->processDataPacket();
                 this->parser_.reset();
@@ -30,6 +39,13 @@ bool CN105Climate::processInput(void) {
             }
         }
     }
+    this->parser_.check_timeout(CUSTOM_MILLIS);
+    if (this->parser_.consume_partial_timeout()) {
+        this->increment_partial_frame_timeouts();
+        this->increment_packet_drops();
+    }
+    const uint32_t resyncs = this->parser_.consume_resync_count();
+    for (uint32_t i = 0; i < resyncs; ++i) this->increment_resyncs();
     return processed_frame;
 }
 
@@ -61,6 +77,7 @@ void CN105Climate::processDataPacket() {
         processCommand();
     } else {
         this->increment_checksum_errors();
+        this->increment_packet_drops();
         ESP_LOGW("chkSum", "KO -> checksum mismatch (cmd=0x%02X len=%d received=0x%02X expected=0x%02X)",
             this->parser_.command(), this->parser_.data_length(),
             this->parser_.received_checksum(), this->parser_.expected_checksum());
@@ -136,8 +153,12 @@ void CN105Climate::getTimersFromResponsePacket() {
     publish_text_if_changed(this->timer_mode_sensor_, mode_str);
     const float on_minutes = static_cast<float>(this->data[2] * TIMER_INCREMENT_MINUTES);
     publish_sensor_if_changed(this->on_timer_sensor_, on_minutes);
+    publish_sensor_if_changed(this->on_timer_remaining_sensor_, on_minutes);
+    publish_sensor_if_changed(this->on_timer_set_sensor_, on_minutes);
     const float off_minutes = static_cast<float>(this->data[3] * TIMER_INCREMENT_MINUTES);
     publish_sensor_if_changed(this->off_timer_sensor_, off_minutes);
+    publish_sensor_if_changed(this->off_timer_remaining_sensor_, off_minutes);
+    publish_sensor_if_changed(this->off_timer_set_sensor_, off_minutes);
     ESP_LOGD("Decoder", "[0x05 Timer: mode=%s, on=%.0fm, off=%.0fm]", mode_str, on_minutes, off_minutes);
 }
 
@@ -211,6 +232,7 @@ void CN105Climate::processCommand() {
     case 0x61:  /* last update was successful */
         this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(), LOG_ACK);
         this->lastResponseMs = CUSTOM_MILLIS;
+        this->awaiting_write_ack_ = false;
         this->updateSuccess();
         break;
 
@@ -242,7 +264,13 @@ void CN105Climate::processCommand() {
             ESP_LOGW("Decoder", "Ignoring short 0x62 payload 0x%02X: got %d bytes, need >=%d",
                      code, payload_len, min_len);
             this->increment_invalid_frames();
+            this->increment_packet_drops();
             break;
+        }
+
+        this->publish_raw_payload_(code);
+        if (code == 0x06) {
+            this->record_energy_counter_(static_cast<uint16_t>((this->data[7] << 8) | this->data[8]));
         }
 
         if (this->getDataFromResponsePacket()) {
@@ -275,6 +303,8 @@ void CN105Climate::handleConnectionSuccess() {
     this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(), LOG_CONN_TAG);
     this->lastResponseMs = CUSTOM_MILLIS;
     this->setHeatpumpConnected(true);
+    this->scheduler_.reenable_temporary_failures();
+    this->publish_disabled_requests_();
     this->loopCycle.lastCompleteCycleMs = CUSTOM_MILLIS;
     // Reset cached settings so the first read after reconnect performs a full sync.
     this->currentSettings.resetSettings();

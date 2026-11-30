@@ -24,7 +24,7 @@ api:
   
   # API encryption key for secure communication with Home Assistant
   encryption:
-    key: !secret api_key_1
+    key: !secret api_key
   
   # Timeout for reboot operations (prevents hanging during restarts)
   reboot_timeout: 2min

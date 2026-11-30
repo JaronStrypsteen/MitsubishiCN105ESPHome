@@ -56,10 +56,13 @@ void CN105Climate::setup() {
     if (this->connection_sensor_ != nullptr) {
         this->connection_sensor_->publish_state(false);
     }
+    this->publish_connection_state_();
+    this->publish_disabled_requests_();
     publish_binary_if_changed(this->communication_connected_sensor_, false);
     publish_sensor_if_changed(this->last_status_age_sensor_, 0.0f);
     this->update_boost_remaining_(0);
     this->parser_.reset();
+    this->parser_.set_expected_profile(this->profile_->id());
     this->lastResponseMs = CUSTOM_MILLIS;
 
     // initialize diagnostic stats
@@ -202,7 +205,7 @@ void CN105Climate::maybe_start_connection_() {
             // If UART configuration is invalid, setupUART() leaves us here.
             // Retry on a slow cadence instead of re-entering setupUART() and
             // its blocking delay on every loop iteration.
-            if (!this->isUARTReady_() && (CUSTOM_MILLIS - this->last_bootstrap_attempt_ms_) < 2000) {
+            if (!this->isUARTReady_() && (CUSTOM_MILLIS - this->last_bootstrap_attempt_ms_) < this->reconnect_interval_ms_) {
                 return;
             }
             this->last_bootstrap_attempt_ms_ = CUSTOM_MILLIS;
@@ -211,7 +214,7 @@ void CN105Climate::maybe_start_connection_() {
             if (this->isUARTReady_()) {
                 this->sendFirstConnectionPacket();
             } else {
-                ESP_LOGW(LOG_CONN_TAG, "UART not ready after setup; retrying bootstrap in 2s");
+                ESP_LOGW(LOG_CONN_TAG, "UART not ready after setup; retrying bootstrap in %" PRIu32 "ms", this->reconnect_interval_ms_);
             }
             return;
         }
@@ -223,7 +226,7 @@ void CN105Climate::maybe_start_connection_() {
 
         case DriverState::DISCONNECTED: {
             // A failed reconnect must not spin. Retry UART setup on a slow cadence.
-            if ((CUSTOM_MILLIS - this->last_bootstrap_attempt_ms_) < 2000) return;
+            if ((CUSTOM_MILLIS - this->last_bootstrap_attempt_ms_) < this->reconnect_interval_ms_) return;
             this->last_bootstrap_attempt_ms_ = CUSTOM_MILLIS;
             this->setupUART();
             if (this->isUARTReady_()) this->sendFirstConnectionPacket();
@@ -245,6 +248,8 @@ void CN105Climate::dump_config() {
     ESP_LOGCONFIG(TAG, "  Update Interval: %" PRIu32 " ms", this->update_interval_);
     ESP_LOGCONFIG(TAG, "  Debounce Delay: %" PRIu32 " ms", this->debounce_delay_);
     ESP_LOGCONFIG(TAG, "  Bootstrap Delay: %" PRIu32 " ms", this->conn_bootstrap_delay_ms_);
+    ESP_LOGCONFIG(TAG, "  Connection Timeout: %" PRIu32 " ms", this->connection_timeout_ms_);
+    ESP_LOGCONFIG(TAG, "  Reconnect Interval: %" PRIu32 " ms", this->reconnect_interval_ms_);
     ESP_LOGCONFIG(TAG, "  Installer Mode: %s", YESNO(this->installer_mode_));
     ESP_LOGCONFIG(TAG, "  Dual Setpoint: %s (restore=%s)",
                   YESNO(this->supports_dual_setpoint_), YESNO(this->restore_setpoints_));
@@ -292,6 +297,13 @@ void CN105Climate::dump_config() {
     LOG_SENSOR("  ", "Invalid Frames", this->invalid_frame_count_sensor_);
     LOG_SENSOR("  ", "Response Timeouts", this->response_timeout_count_sensor_);
     LOG_SENSOR("  ", "Queue Rejections", this->queue_rejection_count_sensor_);
+    LOG_SENSOR("  ", "Partial Frame Timeouts", this->partial_frame_timeout_count_sensor_);
+    LOG_SENSOR("  ", "Resyncs", this->resync_count_sensor_);
+    LOG_SENSOR("  ", "Unacked Writes", this->unacked_write_count_sensor_);
+    LOG_SENSOR("  ", "On Timer Set", this->on_timer_set_sensor_);
+    LOG_SENSOR("  ", "Off Timer Set", this->off_timer_set_sensor_);
+    LOG_SENSOR("  ", "On Timer Remaining", this->on_timer_remaining_sensor_);
+    LOG_SENSOR("  ", "Off Timer Remaining", this->off_timer_remaining_sensor_);
 
     LOG_TEXT_SENSOR("  ", "Stage", this->stage_sensor_);
     LOG_TEXT_SENSOR("  ", "Sub Mode", this->Sub_mode_sensor_);
@@ -301,6 +313,15 @@ void CN105Climate::dump_config() {
     LOG_TEXT_SENSOR("  ", "Boost Remaining Time", this->boost_remaining_time_sensor_);
     LOG_TEXT_SENSOR("  ", "Functions", this->Functions_sensor_);
     LOG_TEXT_SENSOR("  ", "Remote Temp Source Info", this->remote_temp_source_info_sensor_);
+    LOG_TEXT_SENSOR("  ", "Connection State", this->connection_state_sensor_);
+    LOG_TEXT_SENSOR("  ", "Disabled Requests", this->disabled_requests_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw 02", this->raw_02_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw 05", this->raw_05_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw 06", this->raw_06_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw 09", this->raw_09_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw 42", this->raw_42_sensor_);
+
+    LOG_BINARY_SENSOR("  ", "Energy Counter Rollover", this->energy_counter_rollover_sensor_);
 
     LOG_SELECT("  ", "Vertical Vane", this->vertical_vane_select_);
     LOG_SELECT("  ", "Horizontal Vane", this->horizontal_vane_select_);

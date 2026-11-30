@@ -149,12 +149,17 @@ namespace esphome {
         void set_timer_mode_sensor(text_sensor::TextSensor* s) { this->timer_mode_sensor_ = s; }
         void set_on_timer_sensor(sensor::Sensor* s) { this->on_timer_sensor_ = s; }
         void set_off_timer_sensor(sensor::Sensor* s) { this->off_timer_sensor_ = s; }
+        void set_on_timer_set_sensor(sensor::Sensor* s) { this->on_timer_set_sensor_ = s; }
+        void set_off_timer_set_sensor(sensor::Sensor* s) { this->off_timer_set_sensor_ = s; }
+        void set_on_timer_remaining_sensor(sensor::Sensor* s) { this->on_timer_remaining_sensor_ = s; }
+        void set_off_timer_remaining_sensor(sensor::Sensor* s) { this->off_timer_remaining_sensor_ = s; }
         void set_filter_dirty_sensor(binary_sensor::BinarySensor* s) { this->filter_dirty_sensor_ = s; }
 
         void set_checksum_error_sensor(sensor::Sensor* s) { this->checksum_error_sensor_ = s; }
         void set_packet_drop_sensor(sensor::Sensor* s) { this->packet_drop_sensor_ = s; }
         void set_retransmission_sensor(sensor::Sensor* s) { this->retransmission_sensor_ = s; }
         void set_connection_sensor(binary_sensor::BinarySensor* s) { this->connection_sensor_ = s; }
+        void set_connection_state_sensor(text_sensor::TextSensor* s) { this->connection_state_sensor_ = s; }
         void set_communication_connected_sensor(binary_sensor::BinarySensor* s) {
             this->communication_connected_sensor_ = s;
         }
@@ -166,14 +171,32 @@ namespace esphome {
         void set_queue_rejection_count_sensor(sensor::Sensor* s) {
             this->queue_rejection_count_sensor_ = s;
         }
+        void set_partial_frame_timeout_count_sensor(sensor::Sensor* s) { this->partial_frame_timeout_count_sensor_ = s; }
+        void set_resync_count_sensor(sensor::Sensor* s) { this->resync_count_sensor_ = s; }
+        void set_unacked_write_count_sensor(sensor::Sensor* s) { this->unacked_write_count_sensor_ = s; }
+        void set_disabled_requests_sensor(text_sensor::TextSensor* s) { this->disabled_requests_sensor_ = s; }
+        void set_raw_02_sensor(text_sensor::TextSensor* s) { this->raw_02_sensor_ = s; }
+        void set_raw_05_sensor(text_sensor::TextSensor* s) { this->raw_05_sensor_ = s; }
+        void set_raw_06_sensor(text_sensor::TextSensor* s) { this->raw_06_sensor_ = s; }
+        void set_raw_09_sensor(text_sensor::TextSensor* s) { this->raw_09_sensor_ = s; }
+        void set_raw_42_sensor(text_sensor::TextSensor* s) { this->raw_42_sensor_ = s; }
+        void set_energy_counter_rollover_sensor(binary_sensor::BinarySensor* s) { this->energy_counter_rollover_sensor_ = s; }
+
         void increment_checksum_errors();
         void increment_packet_drops();
         void increment_retransmissions();
         void increment_invalid_frames();
         void increment_response_timeouts();
         void increment_queue_rejections();
+        void increment_partial_frame_timeouts();
+        void increment_resyncs();
+        void increment_unacked_writes();
         void note_status_report();
         void update_communication_diagnostics();
+        void publish_connection_state_();
+        void publish_disabled_requests_();
+        void publish_raw_payload_(uint8_t code);
+        void record_energy_counter_(uint16_t value);
 
         unsigned long get_complete_cycles() const { return this->nbCompleteCycles_; }
         unsigned long get_total_cycles() const { return this->nbCycles_; }
@@ -184,6 +207,9 @@ namespace esphome {
         uint32_t get_invalid_frames() const { return this->invalid_frame_count_; }
         uint32_t get_response_timeouts() const { return this->response_timeout_count_; }
         uint32_t get_queue_rejections() const { return this->queue_rejection_count_; }
+        uint32_t get_partial_frame_timeouts() const { return this->partial_frame_timeout_count_; }
+        uint32_t get_resyncs() const { return this->resync_count_; }
+        uint32_t get_unacked_writes() const { return this->unacked_write_count_; }
 
         void set_level_shifter_enable_pin(GPIOPin* pin) { this->level_shifter_enable_pin_ = pin; }
         void set_native_five_speed_fan(bool enabled) { this->native_five_speed_fan_ = enabled; }
@@ -194,6 +220,8 @@ namespace esphome {
         void set_boost_duration_runtime(uint32_t duration_ms);
         void restart_boost_countdown_();
         void clearActiveBoost_();
+        void clearBoostRestoreFan_();
+        void clearBoostRestoreSetpoint_();
         void restorePreAwayState_();
 
         void add_hardware_setting(HardwareSettingSelect* setting);
@@ -257,8 +285,13 @@ namespace esphome {
         text_sensor::TextSensor* timer_mode_sensor_{ nullptr };
         sensor::Sensor* on_timer_sensor_{ nullptr };
         sensor::Sensor* off_timer_sensor_{ nullptr };
+        sensor::Sensor* on_timer_set_sensor_{ nullptr };
+        sensor::Sensor* off_timer_set_sensor_{ nullptr };
+        sensor::Sensor* on_timer_remaining_sensor_{ nullptr };
+        sensor::Sensor* off_timer_remaining_sensor_{ nullptr };
         binary_sensor::BinarySensor* filter_dirty_sensor_{ nullptr };
         binary_sensor::BinarySensor* connection_sensor_{ nullptr };
+        text_sensor::TextSensor* connection_state_sensor_{ nullptr };
         sensor::Sensor* checksum_error_sensor_{ nullptr };
         sensor::Sensor* packet_drop_sensor_{ nullptr };
         sensor::Sensor* retransmission_sensor_{ nullptr };
@@ -270,12 +303,30 @@ namespace esphome {
         sensor::Sensor* invalid_frame_count_sensor_{ nullptr };
         sensor::Sensor* response_timeout_count_sensor_{ nullptr };
         sensor::Sensor* queue_rejection_count_sensor_{ nullptr };
+        sensor::Sensor* partial_frame_timeout_count_sensor_{ nullptr };
+        sensor::Sensor* resync_count_sensor_{ nullptr };
+        sensor::Sensor* unacked_write_count_sensor_{ nullptr };
+        text_sensor::TextSensor* disabled_requests_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_02_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_05_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_06_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_09_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_42_sensor_{ nullptr };
+        binary_sensor::BinarySensor* energy_counter_rollover_sensor_{ nullptr };
         uint32_t invalid_frame_count_{ 0 };
         uint32_t response_timeout_count_{ 0 };
         uint32_t queue_rejection_count_{ 0 };
+        uint32_t partial_frame_timeout_count_{ 0 };
+        uint32_t resync_count_{ 0 };
+        uint32_t unacked_write_count_{ 0 };
         bool has_status_report_{ false };
         uint32_t last_status_ms_{ 0 };
         uint32_t last_status_age_publish_ms_{ 0 };
+        uint32_t last_raw_publish_ms_[256]{};
+        bool energy_counter_initialized_{ false };
+        uint16_t last_energy_counter_{ 0 };
+        bool awaiting_write_ack_{ false };
+        uint32_t awaiting_write_ack_ms_{ 0 };
         GPIOPin* level_shifter_enable_pin_{ nullptr };
         bool native_five_speed_fan_{ false };
         bool away_active_{ false };
@@ -288,6 +339,7 @@ namespace esphome {
         sensor::Sensor* boost_remaining_sensor_{ nullptr };
         text_sensor::TextSensor* boost_remaining_time_sensor_{ nullptr };
         uint32_t boost_start_time_ms_{ 0 };
+        climate::ClimateMode pre_boost_mode_{ climate::CLIMATE_MODE_OFF };
         float pre_boost_target_temperature_{ NAN };
         float pre_boost_target_temperature_low_{ NAN };
         float pre_boost_target_temperature_high_{ NAN };
@@ -456,6 +508,8 @@ namespace esphome {
 
         // Délai de grâce configurable avant d'envoyer CONNECT (pour laisser le flux OTA s'attacher)
         void set_connection_bootstrap_delay(uint32_t delay_ms) { this->conn_bootstrap_delay_ms_ = delay_ms; }
+        void set_connection_timeout(uint32_t timeout_ms) { this->connection_timeout_ms_ = timeout_ms; }
+        void set_reconnect_interval(uint32_t interval_ms) { this->reconnect_interval_ms_ = interval_ms; }
 
 
         // Mode installateur: utilise un handshake CONNECT étendu (0x5B) au lieu du standard (0x5A)
@@ -700,6 +754,8 @@ namespace esphome {
         DriverState state_ = DriverState::BOOT;
         uint32_t boot_ms_ = 0;
         uint32_t conn_bootstrap_delay_ms_{ 10000 };  // par défaut 10s
+        uint32_t connection_timeout_ms_{ 20000 };
+        uint32_t reconnect_interval_ms_{ 2000 };
         uint32_t last_bootstrap_attempt_ms_ = 0;
 
         bool installer_mode_{ false };

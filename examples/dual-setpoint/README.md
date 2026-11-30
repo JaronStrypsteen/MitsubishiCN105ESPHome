@@ -320,7 +320,7 @@ GND           →   Other side of button
    # ESPHome API Encryption Key
    # Generate a random key or use an existing one
    # This should be a long random string (at least 32 characters)
-   api_key_1: "your-very-long-random-encryption-key-here-minimum-32-chars"
+   api_key: "your-very-long-random-encryption-key-here-minimum-32-chars"
    ```
 
 3. **How to generate an API key:**
@@ -332,7 +332,7 @@ GND           →   Other side of button
    ```yaml
    wifi_ssid: "MyHomeWiFi"
    wifi_password: "MySecurePassword123"
-   api_key_1: "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6"
+   api_key: "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6"
    ```
 
 > **⚠️ Security Warning**: Never commit `secrets.yaml` to git! It contains sensitive information. Make sure it's in your `.gitignore` file.
@@ -398,7 +398,7 @@ Before compiling, double-check:
 
 5. **Click "Configure"** on your device
 
-6. **Enter the encryption key** (the `api_key_1` from your secrets.yaml)
+6. **Enter the encryption key** (the `api_key` from your secrets.yaml)
 
 7. **Click "Submit"** - device should now be connected!
 
@@ -822,7 +822,7 @@ substitutions:
 
 3. **Check secrets.yaml:**
    - File must exist in same directory
-   - Must have `wifi_ssid`, `wifi_password`, and `api_key_1`
+   - Must have `wifi_ssid`, `wifi_password`, and `api_key`
    - Values must be in quotes if they contain special characters
 
 4. **Check for missing includes:**

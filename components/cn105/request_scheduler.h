@@ -80,6 +80,12 @@ namespace esphome {
          */
         void enable_request(uint8_t code);
 
+        /** Re-enable requests disabled by temporary soft failures (after reconnect/handshake). */
+        void reenable_temporary_failures();
+
+        /** Comma-separated list of temporarily disabled request codes, or "none". */
+        std::string disabled_requests() const;
+
         /**
          * @brief Bypass the interval timer of a request by its code
          * @param code The request code to bypass

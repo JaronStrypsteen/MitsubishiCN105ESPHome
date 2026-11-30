@@ -140,20 +140,25 @@ struct HeatPumpProtocol {
             packet[19] = wanted.circulator ? 1 : 0; packet[7] |= RUN_STATE_PACKET_2[3];
         }
     }
+    static int temperature_a_index(float setting) {
+        const int rounded = static_cast<int>(std::lround(setting));
+        if (rounded < 16) return 16;
+        if (rounded > 31) return 31;
+        return rounded;
+    }
+
     static float calculate_temperature_setting(float setting, bool encoding_b, bool special_table = false) {
         if (special_table) {
             setting = std::round(2.0f * setting) / 2.0f;
             return setting < 16.0f ? 16.0f : (setting > 31.0f ? 31.0f : setting);
         }
         if (!encoding_b) {
-            // Encoding A: TEMP_MAP is stored 31..16. Clamp to that range before lookup
-            // so a miss never falls through to TEMP_MAP[0] (31°C) for a low setpoint.
             if (std::isnan(setting))
                 return setting;
-            setting = setting < 16.0f ? 16.0f : (setting > 31.0f ? 31.0f : setting);
-            if (cn105_protocol::lookup_index(TEMP_MAP, 16, static_cast<int>(setting + 0.5)) > -1)
-                return setting;
-            return setting;  // already clamped to the nearer bound of 16–31
+            const int index = temperature_a_index(setting);
+            if (cn105_protocol::lookup_index(TEMP_MAP, 16, index) > -1)
+                return static_cast<float>(index);
+            return static_cast<float>(index);
         }
         if (!std::isfinite(setting)) return setting;
         setting = std::round(2.0f * setting) / 2.0f;
@@ -198,7 +203,7 @@ struct HeatPumpProtocol {
                 packet[19] = cn105_protocol::encode_temperature_b(wanted.temperature);
                 packet[6] |= CONTROL_PACKET_1[2];
             } else {
-                const int index = cn105_protocol::lookup_index(TEMP_MAP, 16, static_cast<int>(wanted.temperature));
+                const int index = cn105_protocol::lookup_index(TEMP_MAP, 16, temperature_a_index(wanted.temperature));
                 if (index >= 0) { packet[10] = TEMP[index]; packet[6] |= CONTROL_PACKET_1[2]; }
             }
         }

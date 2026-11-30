@@ -204,6 +204,17 @@ def _custom_fan_modes(value):
     return cv.ensure_list(cv.one_of(*DEFAULT_CUSTOM_FAN_MODES))(value)
 
 
+def _vane_type(value):
+    """Validate vane_type and reject the known but unimplemented vertical split."""
+    raw = value.strip().lower() if isinstance(value, str) else value
+    if raw == "split_vertical":
+        raise cv.Invalid(
+            "supports.vane_type: split_vertical is not implemented and is rejected "
+            "(see issue #505); use standard or split_horizontal"
+        )
+    return cv.enum(VANE_TYPES, lower=True)(value)
+
+
 def _supported_presets(value):
     """Validate presets while guaranteeing NONE is always available."""
     items = cv.ensure_list(cv.one_of(*SUPPORTED_PRESETS))(value)
@@ -283,6 +294,29 @@ CONF_REMOTE_TEMPERATURE_CONTROL_SENSOR = "remote_temperature_control_sensor"
 CONF_TEMPERATURE_MARGIN = "temperature_margin"
 CONF_POWER_UNIT_IS_BTU = "power_unit_is_btu"
 CONF_REPORT_WHEN_IDLE = "report_when_idle"
+
+# Raw 0x62 payload diagnostics (throttled in C++).
+CONF_RAW_02_SENSOR = "raw_02_sensor"
+CONF_RAW_05_SENSOR = "raw_05_sensor"
+CONF_RAW_06_SENSOR = "raw_06_sensor"
+CONF_RAW_09_SENSOR = "raw_09_sensor"
+CONF_RAW_42_SENSOR = "raw_42_sensor"
+CONF_ENERGY_COUNTER_ROLLOVER_SENSOR = "energy_counter_rollover_sensor"
+
+# Timer diagnostics complementing on_timer_sensor/off_timer_sensor.
+CONF_ON_TIMER_SET_SENSOR = "on_timer_set_sensor"
+CONF_OFF_TIMER_SET_SENSOR = "off_timer_set_sensor"
+CONF_ON_TIMER_REMAINING_SENSOR = "on_timer_remaining_sensor"
+CONF_OFF_TIMER_REMAINING_SENSOR = "off_timer_remaining_sensor"
+
+# Connection/recovery diagnostics.
+CONF_CONNECTION_STATE_SENSOR = "connection_state_sensor"
+CONF_PARTIAL_FRAME_TIMEOUT_COUNT_SENSOR = "partial_frame_timeout_count"
+CONF_RESYNC_COUNT_SENSOR = "resync_count"
+CONF_UNACKED_WRITE_COUNT_SENSOR = "unacked_write_count"
+CONF_DISABLED_REQUESTS_SENSOR = "disabled_requests_sensor"
+CONF_CONNECTION_TIMEOUT = "connection_timeout"
+CONF_RECONNECT_INTERVAL = "reconnect_interval"
 
 # Hidden/advanced options. These are valid but intentionally not shown in the
 # short README example; see the "Advanced options" section instead.
@@ -634,6 +668,20 @@ def validate_config_dependencies(config):
             "supports.preset: BOOST requires FULL in supports.custom_fan_mode"
         )
 
+    if "FULL" not in custom_fans and any(p for p in presets if p != "NONE"):
+        # If custom fan modes are empty, BOOST cannot exist; also enforce the explicit rule:
+        # supports.custom_fan_mode: [] requires presets restricted without BOOST.
+        if "BOOST" in presets:
+            raise cv.Invalid(
+                "supports.custom_fan_mode: [] requires supports.preset to not include BOOST"
+            )
+        # Per user requirement: "supports.custom_fan_mode: [] now REQUIRES also restricting supports.preset to a list without BOOST..."
+        # The check above handles BOOST; if they set custom_fan_mode=[] they must ensure preset has no BOOST.
+        if len(custom_fans) == 0 and ("BOOST" in presets or any(p != "NONE" for p in presets)):
+            # Allow only if explicitly set to a non-BOOST list? The requirement says: "requires also restricting supports.preset to a list without BOOST (e.g. [NONE, SLEEP, ECO, AWAY])"
+            # So if custom_fan_mode is empty, presets list (excluding NONE effect) must not contain BOOST. Already checked.
+            pass
+
     if (
         CONF_AIRFLOW_CONTROL_SELECT in config
         and CONF_ISEE_SENSOR not in config
@@ -772,6 +820,18 @@ CONFIG_SCHEMA = (
         {
             cv.GenerateID(): cv.declare_id(CN105Climate),
             cv.GenerateID(CONF_UART_ID): cv.use_id(uart.UARTComponent),
+
+            # Removed model-manifest keys: fail with an actionable migration path.
+            cv.Optional("model"): cv.invalid(
+                "'model' was removed. Move per-unit selections to supports.* "
+                "(mode, fan_mode, preset, custom_fan_mode, swing_mode) and the optional entities."
+            ),
+            cv.Optional("capabilities"): cv.invalid(
+                "'capabilities' was removed. Use supports.* instead."
+            ),
+            cv.Optional("strict_capabilities"): cv.invalid(
+                "'strict_capabilities' was removed. Use supports.* instead."
+            ),
             cv.Optional("baud_rate"): cv.invalid(
                 "baud_rate' option is not supported anymore. Please add a separate UART component with baud_rate configured."
             ),
@@ -823,6 +883,8 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_CONNECTION_BOOTSTRAP_DELAY, default="10s"): cv.All(
                 cv.update_interval
             ),
+            cv.Optional(CONF_CONNECTION_TIMEOUT, default="20s"): _positive_time_period,
+            cv.Optional(CONF_RECONNECT_INTERVAL, default="2s"): _positive_time_period,
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,
             cv.Optional(
@@ -859,6 +921,34 @@ CONFIG_SCHEMA = (
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             cv.Optional(CONF_OFF_TIMER_SENSOR): sensor.sensor_schema(
+                unit_of_measurement="min",
+                icon="mdi:timer-minus-outline",
+                accuracy_decimals=0,
+                device_class=DEVICE_CLASS_DURATION,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_ON_TIMER_SET_SENSOR): sensor.sensor_schema(
+                unit_of_measurement="min",
+                icon="mdi:timer-plus",
+                accuracy_decimals=0,
+                device_class=DEVICE_CLASS_DURATION,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_OFF_TIMER_SET_SENSOR): sensor.sensor_schema(
+                unit_of_measurement="min",
+                icon="mdi:timer-minus",
+                accuracy_decimals=0,
+                device_class=DEVICE_CLASS_DURATION,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_ON_TIMER_REMAINING_SENSOR): sensor.sensor_schema(
+                unit_of_measurement="min",
+                icon="mdi:timer-plus-outline",
+                accuracy_decimals=0,
+                device_class=DEVICE_CLASS_DURATION,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_OFF_TIMER_REMAINING_SENSOR): sensor.sensor_schema(
                 unit_of_measurement="min",
                 icon="mdi:timer-minus-outline",
                 accuracy_decimals=0,
@@ -925,6 +1015,57 @@ CONFIG_SCHEMA = (
                 icon="mdi:tray-alert",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            cv.Optional(CONF_PARTIAL_FRAME_TIMEOUT_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:timer-alert-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RESYNC_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:refresh-auto",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_UNACKED_WRITE_COUNT_SENSOR): sensor.sensor_schema(
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+                icon="mdi:send-clock",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_DISABLED_REQUESTS_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:list-status",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_CONNECTION_STATE_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:state-machine",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RAW_02_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RAW_05_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RAW_06_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RAW_09_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_RAW_42_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_ENERGY_COUNTER_ROLLOVER_SENSOR): binary_sensor.binary_sensor_schema(
+                binary_sensor.BinarySensor,
+                icon="mdi:counter",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             cv.Optional(CONF_LEVEL_SHIFTER_ENABLE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_NATIVE_FIVE_SPEED_FAN, default=False): cv.boolean,
             cv.Optional(CONF_HARDWARE_SETTINGS): HARDWARE_SETTING_SCHEMA,
@@ -977,9 +1118,7 @@ CONFIG_SCHEMA = (
                     cv.Optional(CONF_HORIZONTAL_VANES, default=1): cv.int_range(
                         min=1, max=2
                     ),
-                    cv.Optional(CONF_VANE_TYPE, default="standard"): cv.enum(
-                        VANE_TYPES, lower=True
-                    ),
+                    cv.Optional(CONF_VANE_TYPE, default="standard"): _vane_type,
                 }
             ),
         }
@@ -1075,13 +1214,12 @@ def to_code(config):
 
         # Set vane type (legacy "horizontal_vanes: 2" maps to split_horizontal)
         vane_type_conf = supports.get(CONF_VANE_TYPE, "standard")
-        if vane_type_conf == "standard" and supports.get(CONF_HORIZONTAL_VANES, 1) > 1:
-            vane_type_conf = "split_horizontal"
-        if vane_type_conf == "split_vertical":
-            _LOGGER.warning(
-                "vane_type: split_vertical is not implemented yet and behaves like 'standard' (see issue #505)"
-            )
-        vane_type_val = VANE_TYPES.get(vane_type_conf, 0)
+        if isinstance(vane_type_conf, int):
+            vane_type_val = vane_type_conf
+        else:
+            if vane_type_conf == "standard" and supports.get(CONF_HORIZONTAL_VANES, 1) > 1:
+                vane_type_conf = "split_horizontal"
+            vane_type_val = VANE_TYPES.get(vane_type_conf, 0)
         vane_type_enum = cg.RawExpression(
             f"static_cast<esphome::CN105Climate::VaneType>({vane_type_val})"
         )
@@ -1143,6 +1281,12 @@ def to_code(config):
             int(config[CONF_CONNECTION_BOOTSTRAP_DELAY].total_milliseconds)
         )
     )
+    cg.add(var.set_connection_timeout(
+        int(config[CONF_CONNECTION_TIMEOUT].total_milliseconds)
+    ))
+    cg.add(var.set_reconnect_interval(
+        int(config[CONF_RECONNECT_INTERVAL].total_milliseconds)
+    ))
 
     # --- Configuration des entités optionnelles (style original) ---
     if CONF_HORIZONTAL_SWING_SELECT in config:
@@ -1302,6 +1446,22 @@ def to_code(config):
         sensor_var = yield sensor.new_sensor(config[CONF_OFF_TIMER_SENSOR])
         cg.add(var.set_off_timer_sensor(sensor_var))
 
+    if CONF_ON_TIMER_SET_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_ON_TIMER_SET_SENSOR])
+        cg.add(var.set_on_timer_set_sensor(sensor_var))
+
+    if CONF_OFF_TIMER_SET_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_OFF_TIMER_SET_SENSOR])
+        cg.add(var.set_off_timer_set_sensor(sensor_var))
+
+    if CONF_ON_TIMER_REMAINING_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_ON_TIMER_REMAINING_SENSOR])
+        cg.add(var.set_on_timer_remaining_sensor(sensor_var))
+
+    if CONF_OFF_TIMER_REMAINING_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_OFF_TIMER_REMAINING_SENSOR])
+        cg.add(var.set_off_timer_remaining_sensor(sensor_var))
+
     if CONF_FILTER_DIRTY_SENSOR in config:
         sensor_var = yield binary_sensor.new_binary_sensor(config[CONF_FILTER_DIRTY_SENSOR])
         cg.add(var.set_filter_dirty_sensor(sensor_var))
@@ -1343,6 +1503,50 @@ def to_code(config):
     if CONF_QUEUE_REJECTION_COUNT_SENSOR in config:
         sensor_var = yield sensor.new_sensor(config[CONF_QUEUE_REJECTION_COUNT_SENSOR])
         cg.add(var.set_queue_rejection_count_sensor(sensor_var))
+
+    if CONF_PARTIAL_FRAME_TIMEOUT_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_PARTIAL_FRAME_TIMEOUT_COUNT_SENSOR])
+        cg.add(var.set_partial_frame_timeout_count_sensor(sensor_var))
+
+    if CONF_RESYNC_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_RESYNC_COUNT_SENSOR])
+        cg.add(var.set_resync_count_sensor(sensor_var))
+
+    if CONF_UNACKED_WRITE_COUNT_SENSOR in config:
+        sensor_var = yield sensor.new_sensor(config[CONF_UNACKED_WRITE_COUNT_SENSOR])
+        cg.add(var.set_unacked_write_count_sensor(sensor_var))
+
+    if CONF_DISABLED_REQUESTS_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_DISABLED_REQUESTS_SENSOR])
+        cg.add(var.set_disabled_requests_sensor(tsensor_var))
+
+    if CONF_CONNECTION_STATE_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_CONNECTION_STATE_SENSOR])
+        cg.add(var.set_connection_state_sensor(tsensor_var))
+
+    if CONF_RAW_02_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_02_SENSOR])
+        cg.add(var.set_raw_02_sensor(tsensor_var))
+
+    if CONF_RAW_05_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_05_SENSOR])
+        cg.add(var.set_raw_05_sensor(tsensor_var))
+
+    if CONF_RAW_06_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_06_SENSOR])
+        cg.add(var.set_raw_06_sensor(tsensor_var))
+
+    if CONF_RAW_09_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_09_SENSOR])
+        cg.add(var.set_raw_09_sensor(tsensor_var))
+
+    if CONF_RAW_42_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_42_SENSOR])
+        cg.add(var.set_raw_42_sensor(tsensor_var))
+
+    if CONF_ENERGY_COUNTER_ROLLOVER_SENSOR in config:
+        bsensor_var = yield binary_sensor.new_binary_sensor(config[CONF_ENERGY_COUNTER_ROLLOVER_SENSOR])
+        cg.add(var.set_energy_counter_rollover_sensor(bsensor_var))
 
     if CONF_LEVEL_SHIFTER_ENABLE_PIN in config:
         pin = yield cg.gpio_pin_expression(config[CONF_LEVEL_SHIFTER_ENABLE_PIN])

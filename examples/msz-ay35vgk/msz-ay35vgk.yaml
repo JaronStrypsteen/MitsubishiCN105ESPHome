@@ -59,6 +59,14 @@ climate:
     uart_id: HP_UART
     uart_port: 2  # GPIO16/GPIO17 are UART2 on this board; do not infer from declaration order
     boost_duration: 15min
+    boost_duration_select:
+      name: "Boost duration"
+    boost_remaining_sensor:
+      name: "Boost remaining"
+      entity_category: diagnostic
+    boost_remaining_time_sensor:
+      name: "Boost remaining time"
+      entity_category: diagnostic
     update_interval: 2s
     debounce_delay: 120ms
     remote_temperature_timeout: 30min
@@ -110,12 +118,24 @@ climate:
     # Data-link health: separate from the handshake connection sensor.
     communication_connected:
       name: "CN105 communication"
+    connection_state_sensor:
+      name: "Connection state"
+      entity_category: diagnostic
+      disabled_by_default: true
     last_status_age:
       name: "Last status age"
     invalid_frame_count:
       name: "Invalid frames"
     response_timeout_count:
       name: "Response timeouts"
+    disabled_requests_sensor:
+      name: "Disabled requests"
+      entity_category: diagnostic
+      disabled_by_default: true
+    unacked_write_count:
+      name: "Unacked writes"
+      entity_category: diagnostic
+      disabled_by_default: true
     queue_rejection_count:
       name: "Queue rejections"
 
