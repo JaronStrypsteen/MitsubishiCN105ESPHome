@@ -95,6 +95,7 @@ void CN105Climate::setup() {
     // Restore a previously-saved HEAT_COOL band (opt-in) before the first settings read,
     // so the profile reconciliation keeps HEAT_COOL instead of falling back to AUTO.
     this->restore_setpoint_state_();
+    this->restore_preset_state_();
 }
 
 

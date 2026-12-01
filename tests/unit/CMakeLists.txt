@@ -27,6 +27,23 @@ include_directories(${CMAKE_SOURCE_DIR}/mocks)
 # Headers du composant
 include_directories(${CN105_SRC_DIR})
 
+# Standalone RequestScheduler: compile the production .cpp next to minimal stubs
+# so its quoted includes resolve to the mocks instead of the full ESPHome climate.
+set(SCHEDULER_STANDALONE_DIR "${CMAKE_CURRENT_BINARY_DIR}/standalone/scheduler")
+file(MAKE_DIRECTORY "${SCHEDULER_STANDALONE_DIR}")
+configure_file(
+    "${CN105_SRC_DIR}/request_scheduler.cpp"
+    "${SCHEDULER_STANDALONE_DIR}/request_scheduler.cpp"
+    COPYONLY
+)
+foreach(scheduler_stub cn105.h Globals.h esphome.h)
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/mocks/scheduler/${scheduler_stub}"
+        "${SCHEDULER_STANDALONE_DIR}/${scheduler_stub}"
+        COPYONLY
+    )
+endforeach()
+
 # --- Test executable ---
 add_executable(cn105_tests
     "${CN105_SRC_DIR}/heatpump_functions_protocol.cpp"
@@ -42,6 +59,8 @@ add_executable(cn105_tests
     test_frame_parser_timeout.cpp
     test_temperature_roundtrip.cpp
     test_scheduler_failure_kinds.cpp
+    test_pending_write_queue.cpp
+    test_persisted_preset_state.cpp
     test_protocol.cpp
     test_localization.cpp
     test_dual_setpoint_recenter.cpp
@@ -64,6 +83,21 @@ target_link_libraries(cn105_tests
 enable_testing()
 include(GoogleTest)
 gtest_discover_tests(cn105_tests)
+
+add_executable(cn105_scheduler_tests
+    "${SCHEDULER_STANDALONE_DIR}/request_scheduler.cpp"
+    test_scheduler_late_response.cpp
+)
+target_include_directories(cn105_scheduler_tests PRIVATE
+    "${SCHEDULER_STANDALONE_DIR}"
+    "${CMAKE_SOURCE_DIR}/mocks/scheduler"
+    "${CN105_SRC_DIR}"
+)
+target_link_libraries(cn105_scheduler_tests
+    GTest::gtest
+    GTest::gtest_main
+)
+gtest_discover_tests(cn105_scheduler_tests TEST_PREFIX "Scheduler.")
 
 # Compile the same production mapping without the newer DEFROSTING enum.
 add_executable(cn105_legacy_action_tests test_climate_action.cpp)

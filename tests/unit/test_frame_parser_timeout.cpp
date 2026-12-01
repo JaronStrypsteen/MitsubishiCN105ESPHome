@@ -49,7 +49,7 @@ void start_partial_frame(FrameParser& parser, uint32_t now_ms) {
 TEST(FrameParserTimeout, PartialFrameTimesOutOnlyAfterMoreThan150Ms) {
     FrameParser at_limit;
     start_partial_frame(at_limit, 1000);
-    const uint32_t limit_now = 1000 + PARTIAL_FRAME_TIMEOUT_MS;
+    const uint32_t limit_now = 1000 + FrameParser::PARTIAL_FRAME_TIMEOUT_MS;
     at_limit.set_now(limit_now);
     EXPECT_FALSE(at_limit.check_timeout(limit_now));
     EXPECT_FALSE(at_limit.consume_partial_timeout());
@@ -71,8 +71,8 @@ TEST(FrameParserTimeout, NoPartialTimeoutForAStalledCompleteFrame) {
     feed_all(parser, CONNECT_ACK);
     ASSERT_TRUE(parser.frame_complete());
 
-    parser.set_now(1000 + PARTIAL_FRAME_TIMEOUT_MS + 1000);
-    EXPECT_FALSE(parser.check_timeout(1000 + PARTIAL_FRAME_TIMEOUT_MS + 1000));
+    parser.set_now(1000 + FrameParser::PARTIAL_FRAME_TIMEOUT_MS + 1000);
+    EXPECT_FALSE(parser.check_timeout(1000 + FrameParser::PARTIAL_FRAME_TIMEOUT_MS + 1000));
     EXPECT_FALSE(parser.consume_partial_timeout());
 }
 
@@ -84,7 +84,7 @@ TEST(FrameParserTimeout, ValidFrameParsesAfterTimedOutPartialFrame) {
     FrameParser parser;
     start_partial_frame(parser, 1000);
 
-    const uint32_t timeout_now = 1000 + PARTIAL_FRAME_TIMEOUT_MS + 1;
+    const uint32_t timeout_now = 1000 + FrameParser::PARTIAL_FRAME_TIMEOUT_MS + 1;
     parser.set_now(timeout_now);
     ASSERT_TRUE(parser.check_timeout(timeout_now));
     EXPECT_TRUE(parser.consume_partial_timeout());
@@ -157,4 +157,22 @@ TEST(FrameParserTimeout, ZeroExpectedProfileKeepsValidationDisabled) {
     EXPECT_TRUE(parser.frame_complete());
     EXPECT_TRUE(parser.checksum_valid());
     EXPECT_EQ(parser.raw()[3], 0x31);
+}
+
+// ════════════════════════════════════════════════════════════════
+// (f) Per-byte timestamps: a gap in the middle of a frame must count
+// ════════════════════════════════════════════════════════════════
+
+TEST(FrameParserTimeout, TimeoutUsesLastReceivedByteNotLoopStartTime) {
+    FrameParser parser;
+    parser.set_now(1000);
+    parser.feed(0xFC);
+
+    // The second byte arrives 200 ms later, so the partial-frame clock starts
+    // at 1200 rather than at the 1000 ms loop-entry timestamp.
+    parser.set_now(1200);
+    parser.feed(0x62);
+
+    EXPECT_FALSE(parser.check_timeout(1300));
+    EXPECT_TRUE(parser.check_timeout(1400));
 }

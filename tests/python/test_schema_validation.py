@@ -134,3 +134,71 @@ def test_lossnay_with_presets_is_invalid() -> None:
         "lossnay",
         "preset",
     )
+
+
+# ── Write ACK timeout ──────────────────────────────────────────────────────
+
+def test_write_ack_timeout_accepts_positive_duration() -> None:
+    validated = validate(write_ack_timeout="5s")
+    assert validated["write_ack_timeout"].total_milliseconds == 5000
+
+
+def test_write_ack_timeout_rejects_zero() -> None:
+    assert_invalid({"write_ack_timeout": "0s"}, "greater than zero")
+
+
+# ── Raw capture sizing ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("entries", [1, 16, 64])
+def test_capture_max_entries_accepts_valid_range(entries: int) -> None:
+    assert validate(capture_max_entries=entries)["capture_max_entries"] == entries
+
+
+@pytest.mark.parametrize("entries", [0, 65])
+def test_capture_max_entries_rejects_out_of_range(entries: int) -> None:
+    with pytest.raises(cv.Invalid):
+        validate(capture_max_entries=entries)
+
+
+# ── New optional entities / opt-in flags ───────────────────────────────────
+
+def test_temperature_table_select_is_accepted() -> None:
+    validated = validate(temperature_table_select={"name": "Temperature table"})
+    assert "temperature_table_select" in validated
+
+
+def test_restore_presets_is_accepted_under_supports() -> None:
+    validated = validate(supports={"restore_presets": True})
+    assert validated["supports"]["restore_presets"] is True
+
+
+def test_restore_presets_requires_a_non_none_preset() -> None:
+    assert_invalid(
+        {"supports": {"restore_presets": True, "preset": ["NONE"]}},
+        "restore_presets",
+    )
+
+
+# ── Lossnay rejects the new options ────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"temperature_table_select": {"name": "Temperature table"}},
+        {"raw_capture_sensor": {"name": "Raw 0x62 capture"}},
+        {"raw_capture_clear_button": {"name": "Clear raw capture"}},
+        {"capture_max_entries": 32},
+        {"write_ack_timeout": "5s"},
+    ],
+)
+def test_lossnay_rejects_new_options(overrides: dict[str, Any]) -> None:
+    config = {"lossnay": True, **overrides}
+    assert_invalid(config, "lossnay")
+
+
+def test_lossnay_rejects_restore_presets() -> None:
+    assert_invalid(
+        {"lossnay": True, "supports": {"restore_presets": True}},
+        "lossnay",
+        "preset",
+    )

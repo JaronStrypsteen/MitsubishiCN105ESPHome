@@ -354,11 +354,59 @@ void CN105Climate::set_use_fahrenheit_support_mode(FahrenheitMode mode) {
 
 void CN105Climate::set_msz_a24na_setpoint_table(bool value) {
     this->use_msz_a24na_setpoint_table_ = value;
-    if (value) {
-        this->traits_.set_visual_min_temperature(16.0f);
-        this->traits_.set_visual_max_temperature(31.0f);
-    }
+    // Restore the normal range when switching back at runtime; the select can
+    // change this after setup(), so the YAML default is no longer authoritative.
+    this->traits_.set_visual_min_temperature(value ? 16.0f : ESPMHP_MIN_TEMPERATURE);
+    this->traits_.set_visual_max_temperature(value ? 31.0f : ESPMHP_MAX_TEMPERATURE);
     ESP_LOGI(TAG, "MSZ-A24NA setpoint table: %s", value ? "enabled" : "disabled");
+}
+
+void CN105Climate::set_temperature_table_select(
+    TemperatureTableSelect* select_entity,
+    const std::vector<std::string>& options,
+    const std::string& initial_option) {
+
+    this->temperature_table_select_ = select_entity;
+    if (select_entity == nullptr) return;
+
+    // SelectTraits keeps const char* pointers into this backing storage.
+    this->temperature_table_options_ = options;
+    cn105_set_select_options(this->temperature_table_select_->traits,
+                             this->temperature_table_options_);
+
+    select_entity->setCallbackFunction([this](const std::string& value) {
+        this->apply_temperature_table_(value);
+    });
+
+    std::string initial = initial_option;
+    if (std::find(options.begin(), options.end(), initial) == options.end()) {
+        ESP_LOGW(TAG, "Unknown initial temperature table '%s'; using disabled",
+                 initial.c_str());
+        initial = "disabled";
+    }
+    this->apply_temperature_table_(initial);
+    select_entity->publish_state(initial);
+}
+
+void CN105Climate::apply_temperature_table_(const std::string& value) {
+    FahrenheitMode mode = FahrenheitMode::OFF;
+    bool use_msz_table = false;
+
+    if (value == "standard") {
+        mode = FahrenheitMode::STANDARD;
+    } else if (value == "alt") {
+        mode = FahrenheitMode::ALT;
+    } else if (value == "msz_a24na") {
+        mode = FahrenheitMode::MSZ_A24NA;
+        use_msz_table = true;
+    } else if (value != "disabled") {
+        ESP_LOGW(TAG, "Ignoring unknown temperature table option: %s", value.c_str());
+        return;
+    }
+
+    this->set_use_fahrenheit_support_mode(mode);
+    this->set_msz_a24na_setpoint_table(use_msz_table);
+    ESP_LOGI(TAG, "Temperature table selected: %s", value.c_str());
 }
 
 void CN105Climate::add_hardware_setting(HardwareSettingSelect* setting) {
@@ -416,10 +464,12 @@ void CN105Climate::start_coil_drying_cycle() {
         this->cancel_interval("boost_countdown");
         this->update_boost_remaining_(0);
         this->preset = climate::CLIMATE_PRESET_NONE;
+        this->clear_preset_state_();
     }
     if (this->away_active_) {
         this->away_active_ = false;
         this->preset = climate::CLIMATE_PRESET_NONE;
+        this->clear_preset_state_();
     }
     this->is_drying_cycle_ = true;
     bool drying_active = true;

@@ -28,14 +28,14 @@ public:
 
     FrameParser() { reset(); }
 
-    void set_now(uint32_t now_ms) { current_now_ms_ = now_ms; has_now_ = true; }
+    void set_now(uint32_t now_ms) { current_now_ms_ = now_ms; }
 
     void set_expected_profile(uint8_t id) { expected_profile_ = id; }
 
     /// Feed one byte from the UART stream.
     /// After each call, check frame_complete() to see if a full frame is ready.
     void feed(uint8_t byte) {
-        if (has_now_) last_byte_ms_ = current_now_ms_;
+        last_byte_ms_ = current_now_ms_;
 
         if (!found_start_) {
             if (byte == 0xFC) {
@@ -96,7 +96,6 @@ public:
     bool check_timeout(uint32_t now_ms) {
         set_now(now_ms);
         if (!found_start_ || frame_complete_) return false;
-        if (!has_now_) return false;
         if ((now_ms - last_byte_ms_) > PARTIAL_FRAME_TIMEOUT_MS) {
             partial_timeout_ = true;
             resync_pending_ = true;
@@ -195,7 +194,6 @@ private:
 
     uint32_t current_now_ms_ = 0;
     uint32_t last_byte_ms_ = 0;
-    bool has_now_ = false;
     bool partial_timeout_ = false;
     uint32_t resync_count_ = 0;
     bool resync_pending_ = false;

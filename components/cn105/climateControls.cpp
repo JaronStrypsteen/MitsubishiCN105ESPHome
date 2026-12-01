@@ -11,8 +11,21 @@
 
 using namespace esphome;
 
+namespace {
+
+uint32_t cn105_preset_version_code() {
+#ifdef ESPHOME_VERSION_CODE
+    return ESPHOME_VERSION_CODE;
+#else
+    return 0;
+#endif
+}
+
+}  // namespace
+
 
 void CN105Climate::checkPendingWantedSettings() {
+    WantedStateGuard guard(*this);
     // Already in-flight — don't log or re-send
     if (this->wantedSettings.hasBeenSent) {
         return;
@@ -33,6 +46,7 @@ void CN105Climate::checkPendingWantedSettings() {
 }
 
 void CN105Climate::checkPendingWantedRunStates() {
+    WantedStateGuard guard(*this);
     // Already in-flight — don't log or re-send
     if (this->wantedRunStates.hasBeenSent) {
         return;
@@ -190,22 +204,18 @@ void CN105Climate::finalizeControlIfUpdated(bool updated) {
 }
 
 void CN105Climate::markWantedSettingsPending() {
+    WantedStateGuard guard(*this);
     mark_wanted_settings_pending(this->wantedSettings, CUSTOM_MILLIS);
 }
 
 void CN105Climate::markWantedRunStatesPending() {
+    WantedStateGuard guard(*this);
     mark_wanted_run_states_pending(this->wantedRunStates, CUSTOM_MILLIS);
 }
 
 void CN105Climate::control(const esphome::climate::ClimateCall& call) {
-
-#ifdef USE_ESP32
-    std::lock_guard<std::mutex> guard(wantedSettingsMutex);
+    WantedStateGuard guard(*this);
     this->controlDelegate(call);
-#else    
-    this->emulateMutex("CONTROL_WANTED_SETTINGS", std::bind(&CN105Climate::controlDelegate, this, call));
-#endif    
-
 }
 
 
@@ -322,6 +332,139 @@ void CN105Climate::restore_setpoint_state_() {
 
 void CN105Climate::save_setpoint_state_() {
     this->profile_->save_setpoints();
+}
+
+// --- BOOST/AWAY preset persistence (opt-in: supports.restore_presets) --------
+
+void CN105Climate::save_preset_state_() {
+    if (!this->restore_presets_ || !this->preset_pref_ready_) return;
+
+    if (!this->boost_active_ && !this->away_active_) {
+        this->clear_preset_state_();
+        return;
+    }
+
+    PersistedPresetState snapshot{};
+    snapshot.esphome_version_code = cn105_preset_version_code();
+    snapshot.preset = static_cast<uint8_t>(this->preset.value_or(climate::CLIMATE_PRESET_NONE));
+    snapshot.duration_ms = this->boost_duration_ms_;
+
+    if (this->boost_active_) {
+        snapshot.mode = static_cast<uint8_t>(this->pre_boost_mode_);
+        snapshot.target = this->pre_boost_target_temperature_;
+        snapshot.target_low = this->pre_boost_target_temperature_low_;
+        snapshot.target_high = this->pre_boost_target_temperature_high_;
+        if (this->pre_boost_had_custom_fan_) {
+            snapshot.fan_mode = 255;
+            snapshot.set_custom_fan(this->pre_boost_fan_mode_);
+        } else {
+            snapshot.fan_mode = static_cast<uint8_t>(this->pre_boost_std_fan_mode_);
+        }
+        snapshot.boost_active = 1;
+    } else {
+        snapshot.mode = static_cast<uint8_t>(this->pre_away_mode_);
+        snapshot.target = this->pre_away_target_temperature_;
+        snapshot.target_low = this->pre_away_target_temperature_low_;
+        snapshot.target_high = this->pre_away_target_temperature_high_;
+        if (this->has_custom_fan_mode()) {
+            snapshot.fan_mode = 255;
+            snapshot.set_custom_fan(this->get_custom_fan_mode_str());
+        } else if (this->fan_mode.has_value()) {
+            snapshot.fan_mode = static_cast<uint8_t>(this->fan_mode.value());
+        }
+        snapshot.away_active = 1;
+    }
+
+    if (this->preset_pref_.save(&snapshot)) {
+        ESP_LOGD("restore", "restore_presets: saved %s preset state",
+                 this->boost_active_ ? "BOOST" : "AWAY");
+    }
+}
+
+void CN105Climate::restore_preset_state_() {
+    if (!this->restore_presets_) return;
+
+    this->preset_pref_ = global_preferences->make_preference<PersistedPresetState>(
+        this->get_object_id_hash() ^ 0x50525354UL);  // XOR 'PRST'
+    this->preset_pref_ready_ = true;
+
+    PersistedPresetState snapshot{};
+    const bool loaded = this->preset_pref_.load(&snapshot);
+    if (!loaded || !snapshot.is_valid(cn105_preset_version_code())) {
+        if (loaded) {
+            ESP_LOGI("restore", "restore_presets: ignoring snapshot from a different ESPHome version");
+        }
+        this->clear_preset_state_();
+        return;
+    }
+
+    const auto traits = this->get_traits();
+    const bool restore_boost =
+        snapshot.boost_active != 0 &&
+        snapshot.preset == static_cast<uint8_t>(climate::CLIMATE_PRESET_BOOST) &&
+        traits.supports_preset(climate::CLIMATE_PRESET_BOOST) &&
+        traits.supports_custom_fan_mode("FULL");
+    const bool restore_away =
+        snapshot.away_active != 0 &&
+        snapshot.preset == static_cast<uint8_t>(climate::CLIMATE_PRESET_AWAY) &&
+        traits.supports_preset(climate::CLIMATE_PRESET_AWAY);
+
+    if (!restore_boost && !restore_away) {
+        this->clear_preset_state_();
+        return;
+    }
+
+    this->mode = static_cast<climate::ClimateMode>(snapshot.mode);
+    if (snapshot.fan_mode == 255) {
+        this->fan_mode.reset();
+    } else {
+        this->fan_mode = static_cast<climate::ClimateFanMode>(snapshot.fan_mode);
+    }
+    const std::string custom_fan = snapshot.get_custom_fan();
+    if (custom_fan.empty()) {
+        this->clear_custom_fan_mode();
+    } else {
+        this->set_custom_fan_mode(custom_fan.c_str());
+    }
+    this->target_temperature = snapshot.target;
+    this->target_temperature_low = snapshot.target_low;
+    this->target_temperature_high = snapshot.target_high;
+
+    // change_preset_() re-captures the pre-preset state from the values just
+    // restored, then reapplies BOOST/AWAY. BOOST always uses the full
+    // configured duration; the saved duration is diagnostic metadata only.
+    if (restore_boost) {
+        this->pre_boost_mode_ = this->mode;
+        this->pre_boost_target_temperature_ = this->target_temperature;
+        this->pre_boost_target_temperature_low_ = this->target_temperature_low;
+        this->pre_boost_target_temperature_high_ = this->target_temperature_high;
+        this->pre_boost_had_custom_fan_ = !custom_fan.empty();
+        this->pre_boost_fan_mode_ = custom_fan;
+        if (!this->pre_boost_had_custom_fan_ && this->fan_mode.has_value()) {
+            this->pre_boost_std_fan_mode_ = this->fan_mode.value();
+        }
+        ESP_LOGI("restore", "restore_presets: restoring BOOST with full %" PRIu32 " ms duration",
+                 this->boost_duration_ms_);
+        this->change_preset_(climate::CLIMATE_PRESET_BOOST);
+    } else {
+        this->pre_away_mode_ = this->mode;
+        this->pre_away_target_temperature_ = this->target_temperature;
+        this->pre_away_target_temperature_low_ = this->target_temperature_low;
+        this->pre_away_target_temperature_high_ = this->target_temperature_high;
+        ESP_LOGI("restore", "restore_presets: restoring AWAY preset");
+        this->change_preset_(climate::CLIMATE_PRESET_AWAY);
+    }
+
+    this->publish_state();
+}
+
+void CN105Climate::clear_preset_state_() {
+    if (!this->restore_presets_ || !this->preset_pref_ready_) return;
+
+    PersistedPresetState empty{};
+    empty.magic = 0;  // explicitly invalid; load() must not restore this record
+    empty.esphome_version_code = cn105_preset_version_code();
+    this->preset_pref_.save(&empty);
 }
 
 void CN105Climate::set_custom_fan_mode(const char* mode) {
@@ -497,6 +640,7 @@ void CN105Climate::clearActiveBoost_() {
     this->cancel_interval("boost_countdown");
     this->update_boost_remaining_(0);
     this->preset = climate::CLIMATE_PRESET_NONE;
+    this->clear_preset_state_();
 }
 
 void CN105Climate::clearBoostRestoreFan_() {
@@ -552,6 +696,7 @@ void CN105Climate::restorePreAwayState_() {
         this->controlTemperature();
     }
     this->save_setpoint_state_();
+    this->clear_preset_state_();
     this->markWantedSettingsPending();
     this->publish_state();
 }
@@ -681,5 +826,11 @@ void CN105Climate::change_preset_(climate::ClimatePreset preset) {
                 this->night_mode_switch_->publish_state(false);
             }
         }
+    }
+
+    if (this->boost_active_ || this->away_active_) {
+        this->save_preset_state_();
+    } else {
+        this->clear_preset_state_();
     }
 }

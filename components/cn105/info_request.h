@@ -31,8 +31,13 @@ namespace esphome {
         // Optional condition to decide whether this request should be sent in this device/config
         std::function<bool(const CN105Climate&)> canSend;
 
-        // Optional response handler invoked when the matching response (code) is received
+        // Optional response handler invoked when the awaited response (code) is received
         std::function<void(CN105Climate&)> onResponse;
+
+        // Optional handler for late/unsolicited frames with the same code.
+        // It decodes payload data but must not advance the cycle or refresh
+        // connection watchdogs. Falls back to onResponse when unset.
+        std::function<void(CN105Climate&)> onLateResponse;
 
         InfoRequest(
             const char* id,
@@ -42,7 +47,7 @@ namespace esphome {
             uint32_t soft_timeout_ms = 0,
             uint32_t interval_ms = 0,
             const char* log_tag = nullptr
-        ) : id(id), description(description), code(code), maxFailures(maxFailures), failures(0), failure_kind(FAILURE_NONE), disabled(false), awaiting(false), soft_timeout_ms(soft_timeout_ms), interval_ms(interval_ms), last_request_time(0), timeout_name(""), log_tag(log_tag), canSend(nullptr), onResponse(nullptr) {
+        ) : id(id), description(description), code(code), maxFailures(maxFailures), failures(0), failure_kind(FAILURE_NONE), disabled(false), awaiting(false), soft_timeout_ms(soft_timeout_ms), interval_ms(interval_ms), last_request_time(0), timeout_name(""), log_tag(log_tag), canSend(nullptr), onResponse(nullptr), onLateResponse(nullptr) {
             char buf[32];
             std::snprintf(buf, sizeof(buf), "info_timeout_0x%02X", code);
             timeout_name = buf;

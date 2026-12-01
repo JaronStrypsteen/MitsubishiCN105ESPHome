@@ -139,6 +139,22 @@ climate:
     queue_rejection_count:
       name: "Queue rejections"
 
+    # Conversion tables are A24NA/Fahrenheit-specific; leave unset on this AY unit.
+    # temperature_table_select:
+    #   name: "Temperature table"
+    #   entity_category: config
+
+    # Temporary rolling raw 0x62 capture for reverse-engineering. Keep commented
+    # out in normal configs; capture_max_entries accepts 1..64 (default 16).
+    # capture_max_entries: 16
+    # raw_capture_sensor:
+    #   name: "Raw 0x62 capture"
+    #   entity_category: diagnostic
+    #   disabled_by_default: true
+    # raw_capture_clear_button:
+    #   name: "Clear raw capture"
+    #   disabled_by_default: true
+
     vertical_vane_select:
       name: "Vertical vane"
       disabled_by_default: true
@@ -154,6 +170,9 @@ climate:
       custom_fan_mode: [FULL]
       # Leave the synthetic HEAT_COOL band off on AY units unless explicitly needed.
       dual_setpoint: false
+      # Opt-in preset persistence across reboot/OTA. Leave off until verified;
+      # a restored BOOST runs the full boost_duration, not the remaining time.
+      restore_presets: false
 
     visual:
       min_temperature: 16

@@ -34,6 +34,9 @@
 #include <esphome/components/binary_sensor/binary_sensor.h>
 #include "esphome/core/preferences.h"
 #include "cycle_management.h"
+#include "pending_write_queue.h"
+#include "persisted_preset_state.h"
+#include "temperature_table_select.h"
 #include <vector>
 #include <map>
 
@@ -55,29 +58,6 @@ namespace esphome {
     };
 
     const char* driver_state_to_str(DriverState s);
-
-    // Deferred writes keep their completion action, so a queued SET can still
-    // publish optimistic state and clear its pending flags after it succeeds.
-    enum class PendingWriteKind : uint8_t {
-        GENERAL,
-        SETTINGS,
-        RUN_STATES,
-        REMOTE_TEMP,
-    };
-
-    struct PendingWrite {
-        uint8_t bytes[PACKET_LEN]{};
-        uint8_t length = 0;
-        bool check_is_active = true;
-        PendingWriteKind kind = PendingWriteKind::GENERAL;
-        float value = 0.0f;  // remote temperature payload, when applicable
-        uint32_t generation = 0;  // wantedSettings/wantedRunStates change token
-        uint32_t created_ms = 0;  // bounded lifetime: no indefinite blind retry
-    };
-
-    static constexpr uint8_t MAX_PENDING_WRITES = 4;
-    static constexpr uint32_t PENDING_WRITE_TTL_MS = 5000;
-    static constexpr uint32_t PENDING_WRITE_RETRY_MS = 1000;
 
     void log_info_uint32(const char* tag, const char* msg, uint32_t value, const char* suffix = "");
     void log_debug_uint32(const char* tag, const char* msg, uint32_t value, const char* suffix = "");
@@ -107,6 +87,38 @@ namespace esphome {
     public:
 
         CN105Climate(uart::UARTComponent* hw_serial, bool lossnay = false);
+
+        /// RAII guard for all wantedSettings/wantedRunStates and deferred-write
+        /// mutations. Recursive on ESP32 because control() -> sendWantedSettings()
+        /// -> finish_write_() legitimately nest. On ESP8266 a depth counter
+        /// replaces the old single boolean so nested sections cannot clear each
+        /// other's lock prematurely.
+        class WantedStateGuard {
+        public:
+            explicit WantedStateGuard(CN105Climate& owner) : owner_(owner) {
+#ifdef USE_ESP32
+                owner_.wantedSettingsMutex.lock();
+#else
+                if (owner_.wantedSettingsLockDepth < 255) {
+                    ++owner_.wantedSettingsLockDepth;
+                }
+#endif
+            }
+            ~WantedStateGuard() {
+#ifdef USE_ESP32
+                owner_.wantedSettingsMutex.unlock();
+#else
+                if (owner_.wantedSettingsLockDepth > 0) {
+                    --owner_.wantedSettingsLockDepth;
+                }
+#endif
+            }
+            WantedStateGuard(const WantedStateGuard&) = delete;
+            WantedStateGuard& operator=(const WantedStateGuard&) = delete;
+
+        private:
+            CN105Climate& owner_;
+        };
 
         // Expose the existing polling-cycle state to ESPHome lambda conditions.
         bool isCycleRunning() { return this->loopCycle.isCycleRunning(); }
@@ -175,6 +187,24 @@ namespace esphome {
         void set_resync_count_sensor(sensor::Sensor* s) { this->resync_count_sensor_ = s; }
         void set_unacked_write_count_sensor(sensor::Sensor* s) { this->unacked_write_count_sensor_ = s; }
         void set_disabled_requests_sensor(text_sensor::TextSensor* s) { this->disabled_requests_sensor_ = s; }
+        void set_raw_capture_sensor(text_sensor::TextSensor* s) { this->raw_capture_sensor_ = s; }
+        void set_raw_capture_clear_button(FunctionsButton* button) {
+            this->raw_capture_clear_button_ = button;
+            if (button != nullptr) {
+                button->setCallbackFunction([this]() { this->clear_raw_capture_(); });
+            }
+        }
+        void set_raw_capture_max_entries(uint8_t count) {
+            this->raw_capture_max_entries_ = count == 0 ? 1 : count;
+            while (this->raw_capture_entries_.size() > this->raw_capture_max_entries_) {
+                this->raw_capture_entries_.erase(this->raw_capture_entries_.begin());
+            }
+        }
+        void set_temperature_table_select(TemperatureTableSelect* select_entity,
+                                          const std::vector<std::string>& options,
+                                          const std::string& initial_option);
+        void set_write_ack_timeout(uint32_t timeout_ms) { this->write_ack_timeout_ms_ = timeout_ms; }
+        void set_restore_presets(bool enabled) { this->restore_presets_ = enabled; }
         void set_raw_02_sensor(text_sensor::TextSensor* s) { this->raw_02_sensor_ = s; }
         void set_raw_05_sensor(text_sensor::TextSensor* s) { this->raw_05_sensor_ = s; }
         void set_raw_06_sensor(text_sensor::TextSensor* s) { this->raw_06_sensor_ = s; }
@@ -196,6 +226,8 @@ namespace esphome {
         void publish_connection_state_();
         void publish_disabled_requests_();
         void publish_raw_payload_(uint8_t code);
+        void append_raw_capture_(uint8_t code);
+        void clear_raw_capture_();
         void record_energy_counter_(uint16_t value);
 
         unsigned long get_complete_cycles() const { return this->nbCompleteCycles_; }
@@ -223,6 +255,9 @@ namespace esphome {
         void clearBoostRestoreFan_();
         void clearBoostRestoreSetpoint_();
         void restorePreAwayState_();
+        void save_preset_state_();
+        void restore_preset_state_();
+        void clear_preset_state_();
 
         void add_hardware_setting(HardwareSettingSelect* setting);
         void set_hardware_settings_interval(uint32_t interval_ms) { this->hardware_settings_interval_ms_ = interval_ms; }
@@ -281,6 +316,9 @@ namespace esphome {
         std::string coil_drying_vane_{ "—" };
         ESPPreferenceObject coil_drying_pref_;
         ESPPreferenceObject coil_drying_enabled_pref_;
+        ESPPreferenceObject preset_pref_;
+        bool restore_presets_{ false };
+        bool preset_pref_ready_{ false };
         binary_sensor::BinarySensor* defrost_sensor_{ nullptr };
         text_sensor::TextSensor* timer_mode_sensor_{ nullptr };
         sensor::Sensor* on_timer_sensor_{ nullptr };
@@ -312,6 +350,10 @@ namespace esphome {
         text_sensor::TextSensor* raw_06_sensor_{ nullptr };
         text_sensor::TextSensor* raw_09_sensor_{ nullptr };
         text_sensor::TextSensor* raw_42_sensor_{ nullptr };
+        text_sensor::TextSensor* raw_capture_sensor_{ nullptr };
+        FunctionsButton* raw_capture_clear_button_{ nullptr };
+        uint8_t raw_capture_max_entries_{ 16 };
+        std::vector<std::string> raw_capture_entries_;
         binary_sensor::BinarySensor* energy_counter_rollover_sensor_{ nullptr };
         uint32_t invalid_frame_count_{ 0 };
         uint32_t response_timeout_count_{ 0 };
@@ -327,6 +369,7 @@ namespace esphome {
         uint16_t last_energy_counter_{ 0 };
         bool awaiting_write_ack_{ false };
         uint32_t awaiting_write_ack_ms_{ 0 };
+        uint32_t write_ack_timeout_ms_{ 3000 };
         GPIOPin* level_shifter_enable_pin_{ nullptr };
         bool native_five_speed_fan_{ false };
         bool away_active_{ false };
@@ -368,7 +411,9 @@ namespace esphome {
             nullptr;
         BoostDurationSelect* boost_duration_select_ =
             nullptr;
+        TemperatureTableSelect* temperature_table_select_ = nullptr;
         std::vector<std::string> boost_duration_options_;
+        std::vector<std::string> temperature_table_options_;
         sensor::Sensor* compressor_frequency_sensor_ =
             nullptr;  // Sensor to store compressor frequency
         sensor::Sensor* target_humidity_sensor_ =
@@ -589,7 +634,7 @@ namespace esphome {
         void getPowerFromResponsePacket(); //NET added
         void getSettingsFromResponsePacket();
         void getRoomTemperatureFromResponsePacket();
-        void getOperatingAndCompressorFreqFromResponsePacket();
+        void getOperatingAndCompressorFreqFromResponsePacket(bool refresh_watchdog = true);
         void getHVACOptionsFromResponsePacket();
 
         void updateSuccess();
@@ -682,6 +727,7 @@ namespace esphome {
         void markWantedSettingsPending();
         void markWantedRunStatesPending();
         void restorePreBoostState_();
+        void apply_temperature_table_(const std::string& value);
         void createPacket(uint8_t* packet);
         void createInfoPacket(uint8_t* packet, uint8_t code);
         heatpumpSettings currentSettings{};
@@ -696,9 +742,9 @@ namespace esphome {
         void registerHardwareSettingsRequests();
 
 #ifdef USE_ESP32
-        std::mutex wantedSettingsMutex;
+        std::recursive_mutex wantedSettingsMutex;
 #else
-        volatile bool wantedSettingsMutex = false;
+        volatile uint8_t wantedSettingsLockDepth = 0;
 #endif
 
         unsigned long lastResponseMs;

@@ -42,6 +42,9 @@ This project maintains all functionalities of the original [geoffdavis](https://
 
 - [ESPHome](https://esphome.io/) — **2025.11 or later** for this release. The climate presets, custom fan modes, and native `ClimateTraits` feature flags use APIs introduced in 2025.11; older 2025.7–2025.10 trees are no longer claimed as buildable. Install independently or as a Home Assistant add-on.
 
+> [!NOTE]
+> CI now validates Python schemas and example configs across ESPHome `2025.11.0` through `2026.11.0` (2026.11 is covered), while firmware compile jobs run on `2025.11.0` and `stable`.
+
 ## Supported Microcontrollers
 
 > [!IMPORTANT]
@@ -375,6 +378,8 @@ Unsupported preset calls are ignored instead of changing the unit. Lossnay units
 > [!NOTE]
 > `BOOST` from `OFF` records `OFF` as the pre-BOOST mode and returns to `OFF` when the timer expires or BOOST is exited. During BOOST, a manual temperature change restores the pre-BOOST fan while keeping the new setpoint; a manual fan change restores the pre-BOOST setpoint while keeping the new fan. Selecting `OFF` cancels BOOST and stays `OFF`.
 
+Preset state is not persisted by default. Set `supports.restore_presets: true` to keep `BOOST`/`AWAY` state across reboot/OTA; a restored `BOOST` runs for the full configured `boost_duration` rather than the time remaining before the restart.
+
 #### Boost duration select
 
 Add `boost_duration_select` to expose the BOOST duration as a native ESPHome select in Home Assistant:
@@ -438,10 +443,36 @@ These options are supported but left out of the short example above. They are us
 | `connection_timeout` | Time without a successful CN105 handshake before the connection is declared lost. Default `20s`. This replaces deriving detection from `update_interval`, which remains the polling interval. |
 | `reconnect_interval` | Wait between reconnect attempts after a lost connection. Default `2s`, independent of `update_interval`. |
 | `supports.restore_setpoints` | Persist the synthetic `HEAT_COOL` dual-setpoint band (`mode`, `low`, `high`) to flash across reboots/OTAs. Default `false`. |
+| `supports.restore_presets` | Opt-in persistence of `BOOST`/`AWAY` preset state across reboot/OTA. On restore, `BOOST` restarts with the full configured `boost_duration` rather than the remaining time. Requires at least one non-`NONE` preset; default `false`. |
+| `write_ack_timeout` | Positive time a SET write may remain unacknowledged before it is counted by `unacked_write_count`, which also increments when a SET is superseded by a newer SET. Default `3s`. |
+| `capture_max_entries` | Maximum number of rolling raw `0x62` payload entries kept by the optional `raw_capture_sensor` (`1`–`64`, default `16`). |
+| `temperature_table_select` | Native select for switching the conversion table at runtime (`disabled`, `standard`, `alt`, `msz_a24na`). Its initial option mirrors `fahrenheit_compatibility`, or `msz_a24na` when `msz_a24na_setpoint_table` is enabled; changes affect subsequent conversions only. |
+| `raw_capture_sensor` / `raw_capture_clear_button` | Opt-in rolling raw `0x62` capture diagnostics; see the optional entity table below. Disabled unless configured. |
 | `error_code_translations` | Map a primary error code (`1`–`127`) to a human-readable string. Bit 7 of the protocol byte is only an availability flag and is stripped before lookup. Used by `error_code_sensor`. |
 | `remote_temperature_control_sensor.temperature_margin` | Sub-option of `remote_temperature_control_sensor` (default `0.4 °C`): how closely the reported room temperature must match the active remote temperature for the sensor to read `true`. |
 | `supports.preset` | Limit advertised presets to the ones your unit supports. Allowed values are `NONE`, `BOOST`, `SLEEP`, `ECO`, and `AWAY`; `NONE` is added automatically if omitted. Defaults to the full list for backward compatibility. |
 | `supports.custom_fan_mode` | Advertise custom fan modes. Only `FULL` is implemented. `[]` disables custom fan modes, but **requires** `supports.preset` restricted to a list without `BOOST` (e.g. `[NONE, SLEEP, ECO, AWAY]`). |
+
+```yaml
+climate:
+  - platform: cn105
+    id: hp
+    write_ack_timeout: 3s
+    temperature_table_select:
+      name: Temperature table
+    supports:
+      preset: [NONE, BOOST, SLEEP, ECO]
+      restore_presets: true  # restores full boost_duration after reboot/OTA
+    # Temporary raw 0x62 diagnostics — leave commented out in normal configs.
+    # capture_max_entries: 16
+    # raw_capture_sensor:
+    #   name: Raw 0x62 capture
+    #   entity_category: diagnostic
+    #   disabled_by_default: true
+    # raw_capture_clear_button:
+    #   name: Clear raw capture
+    #   disabled_by_default: true
+```
 
 #### Additional optional switches & diagnostic sensors
 
@@ -457,18 +488,21 @@ These options are supported but left out of the short example above. They are us
 | `connection_status_sensor` | `binary_sensor` | Connectivity diagnostic indicating whether the CN105 handshake is currently `CONNECTED`. |
 | `connection_state_sensor` | `text_sensor` | Publishes the full connection FSM state: `BOOT`, `WAIT_WIFI`, `WAIT_GRACE`, `CONNECTING`, `CONNECTED`, or `DISCONNECTED`. Complements `connection_status_sensor`. |
 | `boost_duration_select` | `select` | Runtime BOOST duration selector with preset minute options. |
+| `temperature_table_select` | `select` | Runtime conversion-table selector (`disabled`, `standard`, `alt`, `msz_a24na`); changes apply to subsequent conversions. See [Advanced / hidden options](#advanced--hidden-options). |
+| `raw_capture_sensor` | `text_sensor` | Rolling capture of raw `0x62` payloads (hex), bounded by `capture_max_entries`. Keep disabled unless reverse-engineering a unit. |
+| `raw_capture_clear_button` | `button` | Clears the rolling raw capture history exposed by `raw_capture_sensor`. |
 | `boost_remaining_sensor` / `boost_remaining_time_sensor` | `sensor` / `text_sensor` | Remaining `BOOST` time in seconds or formatted `Xm YYs`. |
 | `hp_uptime_connection_sensor` | `sensor` | Seconds since the current CN105 connection was established; resets to `0` while disconnected (polling sensor, default `60s`). |
 | `error_code_sensor` | `text_sensor` | Diagnostic text for the decoded error code from `0x04` responses; pair with `error_code_translations` for readable names. |
 | `functions_sensor` | `text_sensor` | Text status of Function Settings (ISU) reads/writes, including the returned code/value table. |
 | `functions_get_button` / `functions_set_button` | `button` | Configuration buttons that request the current Function Settings from the unit and write the configured code/value. |
 | `functions_set_code` / `functions_set_value` | `number` | Configuration numbers selecting the Function Settings code and value used by `functions_set_button`. |
-| `checksum_error_sensor` / `packet_drop_sensor` / `retransmission_sensor` | `sensor` | Monotonic UART protocol health counters. `packet_drop_sensor` counts physical/checksum/invalid-frame drops only — it is no longer incremented together with INFO timeouts. |
+| `checksum_error_sensor` / `packet_drop_sensor` / `retransmission_sensor` | `sensor` | Monotonic UART protocol health counters. `packet_drop_sensor` counts dropped frames (physical/checksum/invalid frames), partial-frame timeouts, and checksum-valid but truncated `0x62` payloads; it is no longer incremented together with INFO timeouts. |
 | `communication_connected` | `binary_sensor` | `true` after a valid `0x06` status report and `false` when no status has arrived for three polling intervals (or before the first report). This is a data-link diagnostic, separate from the handshake `connection_status_sensor`. |
 | `last_status_age` | `sensor` | Seconds since the last valid `0x06` status report (`0` before the first one), published at most once per second. |
 | `invalid_frame_count` | `sensor` | Count of malformed frames (parser overflow/invalid length) and checksum-valid but truncated `0x62` payloads. |
 | `response_timeout_count` | `sensor` | Count of INFO soft timeouts only; it is no longer incremented together with `packet_drop_sensor`. |
-| `partial_frame_timeout_count` / `resync_count` / `unacked_write_count` | `sensor` | Recovery counters: partial-frame timeouts, UART resyncs, and writes that never received an ACK. |
+| `partial_frame_timeout_count` / `resync_count` / `unacked_write_count` | `sensor` | Recovery counters: partial-frame timeouts, UART resyncs, and `unacked_write_count` SETs that were not ACKed within `write_ack_timeout` (3s by default) or were superseded by a newer SET. |
 | `disabled_requests_sensor` | `text_sensor` | Comma-separated INFO request codes temporarily disabled after repeated soft timeouts (e.g. `0x04,0x42`), or `none`. Permanently unsupported requests are not listed. |
 | `queue_rejection_count` | `sensor` | Count of deferred writes rejected because the bounded queue was full or the packet was invalid. |
 | `raw_02_sensor` / `raw_05_sensor` / `raw_06_sensor` / `raw_09_sensor` / `raw_42_sensor` | `text_sensor` | Throttled (~1s) hex dumps of the raw `0x62` payload for that response code, for reverse-engineering unknown bytes. Keep these disabled unless you are investigating a unit. |
@@ -477,7 +511,7 @@ These options are supported but left out of the short example above. They are us
 
 INFO requests disabled by temporary soft failures are automatically re-enabled after a successful handshake/reconnect; permanently unsupported requests stay disabled. `disabled_requests_sensor` lists only the temporarily disabled ones.
 
-Deferred writes use a bounded FIFO (4 entries) with a 5-second lifetime. If the unit stays unreachable, the packet is dropped instead of being retried forever; settings and run-state entities are restored from the last reported state. The queue is priority-ordered (settings > run-states > remote temperature > general), the newest generation coalesces older queued writes of the same kind (latest intent wins), and a noncritical entry that is not writable no longer blocks the head of the queue.
+Deferred writes use a bounded priority-ordered queue (4 entries) with a 5-second lifetime. If the unit stays unreachable, the packet is dropped instead of being retried forever; settings and run-state entities are restored from the last reported state. The queue is ordered by priority (settings > run-states > remote temperature > general), the newest generation coalesces older queued writes of the same kind (latest intent wins), and a noncritical entry that is not writable no longer blocks the head of the queue.
 
 ```yaml
 climate:
@@ -515,7 +549,7 @@ Enable only the modes, fan speeds, presets, and optional entities you have verif
 
 #### Migrating from model manifests
 
-`model:`, `capabilities:`, and `strict_capabilities:` were removed in the previous release. ESPHome config validation now emits an explicit `cv.invalid()` migration error for each of them instead of silently ignoring them. Move your per-unit selections to `supports.*` (`mode`, `fan_mode`, `preset`, `custom_fan_mode`, `swing_mode`, `horizontal_vane_mode`, `vane_type`, `dual_setpoint`, `restore_setpoints`) and to the individual optional entity keys shown above.
+`model:`, `capabilities:`, and `strict_capabilities:` were removed in the previous release. ESPHome config validation now emits an explicit `cv.invalid()` migration error for each of them instead of silently ignoring them. Move your per-unit selections to `supports.*` (`mode`, `fan_mode`, `preset`, `custom_fan_mode`, `swing_mode`, `horizontal_vane_mode`, `vane_type`, `dual_setpoint`, `restore_setpoints`, `restore_presets`) and to the individual optional entity keys shown above.
 
 #### Lossnay example
 

@@ -1,5 +1,6 @@
 #include "cn105.h"
 #include <algorithm>  // for std::max
+#include <cinttypes>
 #include <cmath>
 #include <cstring>
 
@@ -94,18 +95,9 @@ void CN105Climate::prepareSetPacket(uint8_t* packet, int length) {
     }
 }
 
-static uint8_t pending_write_priority_(PendingWriteKind kind) {
-    switch (kind) {
-    case PendingWriteKind::SETTINGS: return 3;
-    case PendingWriteKind::RUN_STATES: return 2;
-    case PendingWriteKind::REMOTE_TEMP: return 1;
-    case PendingWriteKind::GENERAL:
-    default: return 0;
-    }
-}
-
 bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, bool checkIsActive,
                                           PendingWriteKind kind, float value) {
+    WantedStateGuard guard(*this);
     if (length <= 0 || length > PACKET_LEN) {
         ESP_LOGE(TAG, "Packet length %d is invalid (PACKET_LEN %d), dropping.", length, PACKET_LEN);
         this->increment_queue_rejections();
@@ -129,22 +121,16 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
     // Newest generation coalesces older queued writes for the same kind.
     for (uint8_t i = 0; i < this->pending_write_count_; ) {
         PendingWrite& queued = this->pending_writes_[i];
-        bool same_kind = queued.kind == kind;
-        bool older_generation =
-            (kind == PendingWriteKind::SETTINGS || kind == PendingWriteKind::RUN_STATES) &&
-            same_kind && queued.generation != generation;
-        bool coalesce_remote_temp = (kind == PendingWriteKind::REMOTE_TEMP) && same_kind;
-        bool exact_duplicate = same_kind && queued.generation == generation &&
-            queued.length == length && queued.check_is_active == checkIsActive &&
-            std::fabs(queued.value - value) < 0.001f &&
-            std::memcmp(queued.bytes, packet, static_cast<size_t>(length)) == 0;
+        const bool coalesce = pending_write_should_coalesce(queued, kind, generation);
+        const bool exact_duplicate =
+            pending_write_is_duplicate(queued, kind, generation, packet, length, checkIsActive, value);
         if (exact_duplicate) {
             ESP_LOGD(TAG, "Duplicate deferred %s write already queued; not adding another",
                      kind == PendingWriteKind::SETTINGS ? "settings" :
                      kind == PendingWriteKind::RUN_STATES ? "run-state" : "packet");
             return true;
         }
-        if (older_generation || coalesce_remote_temp) {
+        if (coalesce) {
             for (uint8_t j = i + 1; j < this->pending_write_count_; ++j) {
                 this->pending_writes_[j - 1] = this->pending_writes_[j];
             }
@@ -158,11 +144,12 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
     if (this->pending_write_count_ >= MAX_PENDING_WRITES) {
         // Drop lowest-priority oldest entry to make room for higher-priority new write.
         int drop_idx = -1;
-        uint8_t new_prio = pending_write_priority_(kind);
+        uint8_t new_prio = pending_write_priority(kind);
         for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
-            uint8_t prio = pending_write_priority_(this->pending_writes_[i].kind);
+            uint8_t prio = pending_write_priority(this->pending_writes_[i].kind);
             if (prio < new_prio) {
-                if (drop_idx < 0 || prio < pending_write_priority_(this->pending_writes_[drop_idx].kind)) {
+                if (drop_idx < 0 ||
+                    prio < pending_write_priority(this->pending_writes_[drop_idx].kind)) {
                     drop_idx = i;
                 }
             }
@@ -219,6 +206,7 @@ bool CN105Climate::requeue_pending_write_(const PendingWrite& entry) {
 }
 
 void CN105Climate::expire_pending_write_(const PendingWrite& entry) {
+    WantedStateGuard guard(*this);
     ESP_LOGW(TAG, "Deferred %s write expired after %" PRIu32 " ms; restoring reported state (no blind retry)",
              entry.kind == PendingWriteKind::SETTINGS ? "settings" :
              entry.kind == PendingWriteKind::RUN_STATES ? "run-state" : "packet",
@@ -250,11 +238,24 @@ void CN105Climate::expire_pending_write_(const PendingWrite& entry) {
 }
 
 bool CN105Climate::write_packet_now_(uint8_t* packet, int length) {
+    if (packet == nullptr || length <= 0 || this->get_hw_serial_() == nullptr) {
+        ESP_LOGE(TAG, "UART bus write failed: no serial device or empty packet");
+        return false;
+    }
+
     ESP_LOGD(TAG, "writing packet...");
     this->hpPacketDebug(packet, length, "WRITE");
 
     for (int i = 0; i < length; i++) {
         this->get_hw_serial_()->write_byte((uint8_t)packet[i]);
+    }
+
+    // write_byte() is fire-and-forget on ESPHome, but a bus that is no longer
+    // uplink-ready means the frame cannot have reached the heat pump. Report
+    // the failure so deferred writes are settled instead of retried forever.
+    if (!this->isUARTReady_()) {
+        ESP_LOGE(TAG, "UART bus write failed: link dropped during transmit");
+        return false;
     }
 
     // Track set-packet ACKs (0x41). Info requests and connect handshakes have
@@ -303,6 +304,7 @@ bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
 }
 
 void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t generation) {
+    WantedStateGuard guard(*this);
     switch (kind) {
     case PendingWriteKind::SETTINGS:
         this->wantedSettings.last_sent_ms = CUSTOM_MILLIS;
@@ -343,6 +345,7 @@ void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t ge
 }
 
 void CN105Climate::try_write_pending_packet() {
+    WantedStateGuard guard(*this);
     const uint32_t now = CUSTOM_MILLIS;
 
     // Expire stale entries first.
@@ -365,26 +368,9 @@ void CN105Climate::try_write_pending_packet() {
     const bool uart_ready = this->isUARTReady_();
     const bool hp_active = this->isHeatpumpConnectionActive();
 
-    int best_idx = -1;
-    uint8_t best_prio = 0;
-    for (uint8_t i = 0; i < this->pending_write_count_; ++i) {
-        const PendingWrite& e = this->pending_writes_[i];
-        const bool writable = uart_ready && (!e.check_is_active || hp_active);
-        if (!writable) {
-            // Un-writable noncritical entries must not block the head of queue.
-            // Critical entries (SETTINGS/RUN_STATES) remain pending.
-            if (e.kind == PendingWriteKind::SETTINGS || e.kind == PendingWriteKind::RUN_STATES) {
-                continue;
-            }
-            // Skip noncritical unwritable for now; try others.
-            continue;
-        }
-        const uint8_t prio = pending_write_priority_(e.kind);
-        if (best_idx < 0 || prio > best_prio) {
-            best_idx = i;
-            best_prio = prio;
-        }
-    }
+    const int best_idx = pending_write_select_writable(this->pending_writes_,
+                                                        this->pending_write_count_,
+                                                        uart_ready, hp_active);
 
     if (best_idx < 0) {
         // Nothing writable now. If connection is down, kick reconnect.
@@ -505,6 +491,7 @@ void CN105Climate::publishWantedRunStatesStateToHA() {
 
 
 void CN105Climate::sendWantedSettingsDelegate() {
+    WantedStateGuard guard(*this);
     ESP_LOGI(TAG, "sending wantedSettings..");
     this->debugSettings("wantedSettings", wantedSettings);
     // and then we send the update packet
@@ -537,15 +524,8 @@ void CN105Climate::sendWantedSettings() {
         if (CUSTOM_MILLIS - this->lastSend > 300) {        // we don't want to send too many packets
 
             //this->cycleEnded();   // only if we let the cycle be interrupted to send wented settings
-
-#ifdef USE_ESP32
-            std::lock_guard<std::mutex> guard(wantedSettingsMutex);
+            WantedStateGuard guard(*this);
             this->sendWantedSettingsDelegate();
-#else
-            if (!this->emulate_mutex_pending_) {
-                this->emulateMutex("WRITE_SETTINGS", std::bind(&CN105Climate::sendWantedSettingsDelegate, this));
-            }
-#endif
 
         } else {
             ESP_LOGD(TAG, "will sendWantedSettings later because we've sent one too recently...");
@@ -677,6 +657,7 @@ void CN105Climate::sendRemoteTemperature() {
 }
 
 void CN105Climate::sendWantedRunStates() {
+    WantedStateGuard guard(*this);
     if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
         this->wantedRunStates.resetSettings();
         return;

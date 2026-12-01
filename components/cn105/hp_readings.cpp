@@ -15,12 +15,13 @@ bool CN105Climate::processInput(void) {
     // Return true only when a complete frame was processed. Merely consuming
     // bytes from a partial/noisy stream must not starve pending writes/cycles.
     bool processed_frame = false;
-    const uint32_t now = CUSTOM_MILLIS;
-    this->parser_.set_now(now);
     while (this->get_hw_serial_()->available()) {
         uint8_t inputData;
         if (this->get_hw_serial_()->read_byte(&inputData)) {
             ESP_LOGV("Decoder", "--> %02X", inputData);
+            // Timestamp each byte: a stalled mid-frame gap must be measured
+            // from the last byte actually received, not from loop entry.
+            this->parser_.set_now(CUSTOM_MILLIS);
             this->parser_.feed(inputData);
             if (this->parser_.consume_invalid_frame()) {
                 this->increment_invalid_frames();
@@ -117,9 +118,11 @@ void CN105Climate::getRoomTemperatureFromResponsePacket() {
     this->statusChanged(receivedStatus);
 }
 
-void CN105Climate::getOperatingAndCompressorFreqFromResponsePacket() {
+void CN105Climate::getOperatingAndCompressorFreqFromResponsePacket(bool refresh_watchdog) {
     this->profile_->decode_status();
-    this->note_status_report();
+    if (refresh_watchdog) {
+        this->note_status_report();
+    }
 }
 
 void CN105Climate::getHVACOptionsFromResponsePacket() {
@@ -243,9 +246,14 @@ void CN105Climate::processCommand() {
             break;
         }
 
+        // Capture every checksum-valid 0x62 payload, including truncated ones,
+        // so a diagnostic text sensor can show exactly what the unit sent.
+        const uint8_t code = this->data[0];
+        this->append_raw_capture_(code);
+
         // Decoders read fixed offsets. Reject checksum-valid but truncated frames
         // before they can consume stale bytes left in the parser buffer.
-        const uint8_t code = this->data[0];
+
         int min_len = 0;
         switch (code) {
         case 0x02: min_len = 15; break;  // settings, up to data[14]

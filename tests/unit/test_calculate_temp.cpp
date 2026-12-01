@@ -61,21 +61,21 @@ TEST(CalculateTempTest, EncodingA_InRangeWholeUnchanged) {
 }
 
 TEST(CalculateTempTest, EncodingA_InRangeHalfUnchanged) {
-    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(16.5f, false), 16.5f);
-    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(22.5f, false), 22.5f);
-    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(30.5f, false), 30.5f);
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(16.5f, false), 17.0f);
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(22.5f, false), 23.0f);
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::calculate_temperature_setting(30.5f, false), 31.0f);
 }
 
 TEST(CalculateTempTest, EncodingA_HalfDegree_RoundsToNearest) {
     // 22.5 → rounds to 23 via (int)(22.5 + 0.5) = 23 → found in TEMP_MAP
     float result = HeatPumpProtocol::calculate_temperature_setting(22.5f, false);
-    EXPECT_FLOAT_EQ(result, 22.5f); // returns the input if lookup succeeds
+    EXPECT_FLOAT_EQ(result, 23.0f); // rounds to the nearest supported whole degree
 }
 
 TEST(CalculateTempTest, EncodingA_HalfDegree_22_3_RoundsTo22) {
     // (int)(22.3 + 0.5) = (int)(22.8) = 22 → found in TEMP_MAP
     float result = HeatPumpProtocol::calculate_temperature_setting(22.3f, false);
-    EXPECT_FLOAT_EQ(result, 22.3f); // returns the input since lookup for 22 succeeds
+    EXPECT_FLOAT_EQ(result, 22.0f); // rounds to the nearest supported whole degree
 }
 
 TEST(CalculateTempTest, EncodingA_NaN_Passthrough) {

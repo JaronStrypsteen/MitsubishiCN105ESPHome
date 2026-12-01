@@ -241,10 +241,13 @@ void RequestScheduler::decode_late_response(uint8_t code, CN105Climate* context)
     for (auto& req : requests_) {
         if (req.code != code) continue;
         // A late/unsolicited frame is still valid payload data. Decode it via
-        // the registered handler, but never clear `awaiting` or move the cycle.
-        if (req.onResponse && context) {
+        // the dedicated handler when present, but never clear `awaiting` or
+        // move the cycle. onResponse remains the fallback for codes without
+        // watchdog-sensitive decoding.
+        auto& handler = req.onLateResponse ? req.onLateResponse : req.onResponse;
+        if (handler && context) {
             ESP_LOGD(LOG_CYCLE_TAG, "Decoding late/unsolicited response <0x%02X> (%s)", code, req.description);
-            req.onResponse(*context);
+            handler(*context);
         } else {
             ESP_LOGD(LOG_CYCLE_TAG, "Ignoring late/unsolicited response <0x%02X>", code);
         }

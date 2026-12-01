@@ -2,6 +2,7 @@
 #include "cn105.h"
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 #ifdef USE_ESP32
 #include <driver/uart.h>
 #include <driver/gpio.h>
@@ -98,7 +99,7 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
     this->wantedSettings.resetSettings();
     this->wantedRunStates.resetSettings();
 #ifndef USE_ESP32
-    this->wantedSettingsMutex = false;
+    this->wantedSettingsLockDepth = 0;
 #endif
 
     // Register info requests moved to setup() to ensure hardware_settings_ are populated
@@ -117,9 +118,11 @@ void CN105Climate::registerInfoRequests() {
     r_room.onResponse = [this](CN105Climate& self) { (void)self; this->getRoomTemperatureFromResponsePacket(); };
     scheduler_.register_request(r_room);
 
-    // 0x06 Status
+    // 0x06 Status. Late/unsolicited frames still decode their payload, but must
+    // not refresh the status watchdog or complete an unrelated cycle step.
     InfoRequest r_status("status", "Status", 0x06, 3, 0);
-    r_status.onResponse = [this](CN105Climate& self) { (void)self; this->getOperatingAndCompressorFreqFromResponsePacket(); };
+    r_status.onResponse = [this](CN105Climate& self) { (void)self; this->getOperatingAndCompressorFreqFromResponsePacket(true); };
+    r_status.onLateResponse = [this](CN105Climate& self) { (void)self; this->getOperatingAndCompressorFreqFromResponsePacket(false); };
     scheduler_.register_request(r_status);
 
     // 0x09 Standby/Power
@@ -657,6 +660,39 @@ void CN105Climate::publish_raw_payload_(uint8_t code) {
     publish_text_if_changed(target, hex);
 }
 
+void CN105Climate::append_raw_capture_(uint8_t code) {
+    if (this->raw_capture_sensor_ == nullptr) return;
+
+    const int len = this->parser_.data_length();
+    char header[16];
+    std::snprintf(header, sizeof(header), "0x62 0x%02X:", code);
+
+    std::string entry = header;
+    char byte_buf[4];
+    for (int i = 0; i < len; ++i) {
+        std::snprintf(byte_buf, sizeof(byte_buf), "%02X", this->data[i]);
+        entry += ' ';
+        entry += byte_buf;
+    }
+
+    this->raw_capture_entries_.push_back(std::move(entry));
+    while (this->raw_capture_entries_.size() > this->raw_capture_max_entries_) {
+        this->raw_capture_entries_.erase(this->raw_capture_entries_.begin());
+    }
+
+    std::string joined;
+    for (const auto& captured : this->raw_capture_entries_) {
+        if (!joined.empty()) joined += '\n';
+        joined += captured;
+    }
+    publish_text_if_changed(this->raw_capture_sensor_, joined);
+}
+
+void CN105Climate::clear_raw_capture_() {
+    this->raw_capture_entries_.clear();
+    publish_text_if_changed(this->raw_capture_sensor_, "");
+}
+
 void CN105Climate::note_status_report() {
     this->has_status_report_ = true;
     this->last_status_ms_ = CUSTOM_MILLIS;
@@ -666,7 +702,7 @@ void CN105Climate::note_status_report() {
 void CN105Climate::update_communication_diagnostics() {
     const uint32_t now = CUSTOM_MILLIS;
     if (this->awaiting_write_ack_ &&
-        (now - this->awaiting_write_ack_ms_) > 3000U) {
+        (now - this->awaiting_write_ack_ms_) > this->write_ack_timeout_ms_) {
         this->awaiting_write_ack_ = false;
         this->increment_unacked_writes();
     }

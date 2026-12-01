@@ -258,6 +258,7 @@ CONF_HP_UP_TIME_CONNECTION_SENSOR = "hp_uptime_connection_sensor"
 CONF_USE_AS_OPERATING_FALLBACK = "use_as_operating_fallback"  # Nouvelle constante
 CONF_FAHRENHEIT_SUPPORT_MODE = "fahrenheit_compatibility"
 CONF_MSZ_A24NA_SETPOINT_TABLE = "msz_a24na_setpoint_table"
+CONF_TEMPERATURE_TABLE_SELECT = "temperature_table_select"
 CONF_AIRFLOW_CONTROL_SELECT = "airflow_control_select"
 CONF_AIR_PURIFIER_SWITCH = "air_purifier_switch"
 CONF_NIGHT_MODE_SWITCH = "night_mode_switch"
@@ -317,6 +318,12 @@ CONF_UNACKED_WRITE_COUNT_SENSOR = "unacked_write_count"
 CONF_DISABLED_REQUESTS_SENSOR = "disabled_requests_sensor"
 CONF_CONNECTION_TIMEOUT = "connection_timeout"
 CONF_RECONNECT_INTERVAL = "reconnect_interval"
+CONF_WRITE_ACK_TIMEOUT = "write_ack_timeout"
+
+# Raw 0x62 rolling capture diagnostics (opt-in).
+CONF_RAW_CAPTURE_SENSOR = "raw_capture_sensor"
+CONF_RAW_CAPTURE_CLEAR_BUTTON = "raw_capture_clear_button"
+CONF_CAPTURE_MAX_ENTRIES = "capture_max_entries"
 
 # Hidden/advanced options. These are valid but intentionally not shown in the
 # short README example; see the "Advanced options" section instead.
@@ -340,6 +347,7 @@ SUPPORTED_PRESETS = ["NONE", "BOOST", "SLEEP", "ECO", "AWAY"]
 # Support explicite du DUAL setpoint via YAML
 CONF_DUAL_SETPOINT = "dual_setpoint"
 CONF_RESTORE_SETPOINTS = "restore_setpoints"
+CONF_RESTORE_PRESETS = "restore_presets"
 
 DEFAULT_CLIMATE_MODES = ["AUTO", "COOL", "HEAT", "DRY", "FAN_ONLY", "HEAT_COOL"]
 DEFAULT_FAN_MODES = ["AUTO", "MIDDLE", "QUIET", "LOW", "MEDIUM", "HIGH"]
@@ -353,6 +361,18 @@ FAHRENHEIT_MODES = {
     "false": 0,
     "true": 1,
 }
+
+# Runtime-selectable conversion tables. msz_a24na is also selected implicitly
+# when msz_a24na_setpoint_table is enabled.
+TEMPERATURE_TABLE_OPTIONS = ("disabled", "standard", "alt", "msz_a24na")
+
+
+def _fahrenheit_mode_value(value):
+    """Normalize a validated fahrenheit_compatibility value to its integer code."""
+    value = getattr(value, "enum_value", value)
+    if isinstance(value, int):
+        return int(value)
+    return FAHRENHEIT_MODES.get(str(value).lower(), 0)
 
 
 CN105Climate = cg.global_ns.class_(
@@ -390,6 +410,9 @@ LOSSNAY_UNSUPPORTED_OPTIONS = {
     CONF_AIRFLOW_CONTROL_SELECT,
     CONF_AIR_PURIFIER_SWITCH,
     CONF_BOOST_DURATION_SELECT,
+    CONF_TEMPERATURE_TABLE_SELECT,
+    CONF_RAW_CAPTURE_SENSOR,
+    CONF_RAW_CAPTURE_CLEAR_BUTTON,
     CONF_NIGHT_MODE_SWITCH,
     CONF_CIRCULATOR_SWITCH,
     CONF_POWER_SAVING_SWITCH,
@@ -408,6 +431,9 @@ VaneOrientationSelect = cg.global_ns.class_(
 )
 BoostDurationSelect = cg.global_ns.class_(
     "BoostDurationSelect", select.Select, cg.Component
+)
+TemperatureTableSelect = cg.global_ns.class_(
+    "TemperatureTableSelect", select.Select, cg.Component
 )
 CompressorFrequencySensor = cg.global_ns.class_(
     "CompressorFrequencySensor", sensor.Sensor, cg.Component
@@ -504,6 +530,11 @@ SELECT_SCHEMA = select.select_schema(VaneOrientationSelect).extend(
 BOOST_DURATION_SELECT_SCHEMA = select.select_schema(
     BoostDurationSelect,
     icon="mdi:timer-sand",
+    entity_category=ENTITY_CATEGORY_CONFIG,
+)
+TEMPERATURE_TABLE_SELECT_SCHEMA = select.select_schema(
+    TemperatureTableSelect,
+    icon="mdi:table",
     entity_category=ENTITY_CATEGORY_CONFIG,
 )
 COMPRESSOR_FREQUENCY_SENSOR_SCHEMA = sensor.sensor_schema(
@@ -675,12 +706,17 @@ def validate_config_dependencies(config):
             raise cv.Invalid(
                 "supports.custom_fan_mode: [] requires supports.preset to not include BOOST"
             )
-        # Per user requirement: "supports.custom_fan_mode: [] now REQUIRES also restricting supports.preset to a list without BOOST..."
-        # The check above handles BOOST; if they set custom_fan_mode=[] they must ensure preset has no BOOST.
-        if len(custom_fans) == 0 and ("BOOST" in presets or any(p != "NONE" for p in presets)):
-            # Allow only if explicitly set to a non-BOOST list? The requirement says: "requires also restricting supports.preset to a list without BOOST (e.g. [NONE, SLEEP, ECO, AWAY])"
-            # So if custom_fan_mode is empty, presets list (excluding NONE effect) must not contain BOOST. Already checked.
-            pass
+
+    # Persisting preset state is meaningless when only NONE is advertised.
+    # Lossnay has its own explicit rejection below, so let that error win.
+    if (
+        supports.get(CONF_RESTORE_PRESETS, False)
+        and not config.get(CONF_LOSSNAY, False)
+        and not any(preset != "NONE" for preset in presets)
+    ):
+        raise cv.Invalid(
+            "supports.restore_presets requires at least one non-NONE preset"
+        )
 
     if (
         CONF_AIRFLOW_CONTROL_SELECT in config
@@ -763,6 +799,18 @@ def validate_lossnay_config(config):
 
     if supports.get(CONF_RESTORE_SETPOINTS, False):
         raise cv.Invalid("lossnay does not support setpoint restoration")
+
+    if supports.get(CONF_RESTORE_PRESETS, False):
+        raise cv.Invalid("lossnay does not support preset state restoration")
+
+    if config.get(CONF_CAPTURE_MAX_ENTRIES, 16) != 16:
+        raise cv.Invalid("lossnay does not support raw capture_max_entries changes")
+
+    write_ack_timeout = config.get(CONF_WRITE_ACK_TIMEOUT)
+    if write_ack_timeout is not None and getattr(
+        write_ack_timeout, "total_milliseconds", write_ack_timeout
+    ) != 3000:
+        raise cv.Invalid("lossnay does not support write_ack_timeout changes")
 
     if CONF_SUPPORTS_HORIZONTAL_VANE_MODE in supports:
         raise cv.Invalid("lossnay does not support horizontal vane modes")
@@ -863,6 +911,9 @@ CONFIG_SCHEMA = (
             ),
             cv.Optional(CONF_MSZ_A24NA_SETPOINT_TABLE, default=False): cv.boolean,
             cv.Optional(
+                CONF_TEMPERATURE_TABLE_SELECT
+            ): TEMPERATURE_TABLE_SELECT_SCHEMA,
+            cv.Optional(
                 CONF_STAGE_SENSOR
             ): STAGE_SENSOR_CONFIG_SCHEMA,  # Modifié pour le nouveau schéma
             cv.Optional(CONF_SUB_MODE_SENSOR): SUB_MODE_SENSOR_SCHEMA,
@@ -885,6 +936,7 @@ CONFIG_SCHEMA = (
             ),
             cv.Optional(CONF_CONNECTION_TIMEOUT, default="20s"): _positive_time_period,
             cv.Optional(CONF_RECONNECT_INTERVAL, default="2s"): _positive_time_period,
+            cv.Optional(CONF_WRITE_ACK_TIMEOUT, default="3s"): _positive_time_period,
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,
             cv.Optional(
@@ -1061,6 +1113,16 @@ CONFIG_SCHEMA = (
                 icon="mdi:hexadecimal",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
+            cv.Optional(CONF_RAW_CAPTURE_SENSOR): text_sensor.text_sensor_schema(
+                icon="mdi:hexadecimal",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(
+                CONF_RAW_CAPTURE_CLEAR_BUTTON
+            ): FUNCTIONS_BUTTON_SCHEMA,
+            cv.Optional(CONF_CAPTURE_MAX_ENTRIES, default=16): cv.int_range(
+                min=1, max=64
+            ),
             cv.Optional(CONF_ENERGY_COUNTER_ROLLOVER_SENSOR): binary_sensor.binary_sensor_schema(
                 binary_sensor.BinarySensor,
                 icon="mdi:counter",
@@ -1114,6 +1176,7 @@ CONFIG_SCHEMA = (
                     ): cv.ensure_list(climate.validate_climate_swing_mode),
                     cv.Optional(CONF_DUAL_SETPOINT, default=False): cv.boolean,
                     cv.Optional(CONF_RESTORE_SETPOINTS, default=False): cv.boolean,
+                    cv.Optional(CONF_RESTORE_PRESETS, default=False): cv.boolean,
                     cv.Optional(CONF_SUPPORTS_HORIZONTAL_VANE_MODE): _horizontal_vane_options,
                     cv.Optional(CONF_HORIZONTAL_VANES, default=1): cv.int_range(
                         min=1, max=2
@@ -1240,6 +1303,7 @@ def to_code(config):
         # Opt-in: persist the HEAT_COOL band (mode + low/high) to flash and restore
         # it on boot, so a reboot/OTA doesn't drop the unit back to hardware AUTO.
         cg.add(var.set_restore_setpoints(supports.get(CONF_RESTORE_SETPOINTS, False)))
+        cg.add(var.set_restore_presets(supports.get(CONF_RESTORE_PRESETS, False)))
         # ESPHome's default behavior for modes like COOL/HEAT is to enable single-point target temperature.
         # We don't need to explicitly force single-point or clear the dual flag (it's off by default).
 
@@ -1287,6 +1351,10 @@ def to_code(config):
     cg.add(var.set_reconnect_interval(
         int(config[CONF_RECONNECT_INTERVAL].total_milliseconds)
     ))
+    cg.add(var.set_write_ack_timeout(
+        int(config[CONF_WRITE_ACK_TIMEOUT].total_milliseconds)
+    ))
+    cg.add(var.set_raw_capture_max_entries(int(config[CONF_CAPTURE_MAX_ENTRIES])))
 
     # --- Configuration des entités optionnelles (style original) ---
     if CONF_HORIZONTAL_SWING_SELECT in config:
@@ -1544,6 +1612,14 @@ def to_code(config):
         tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_42_SENSOR])
         cg.add(var.set_raw_42_sensor(tsensor_var))
 
+    if CONF_RAW_CAPTURE_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RAW_CAPTURE_SENSOR])
+        cg.add(var.set_raw_capture_sensor(tsensor_var))
+
+    if CONF_RAW_CAPTURE_CLEAR_BUTTON in config:
+        button_var = yield button.new_button(config[CONF_RAW_CAPTURE_CLEAR_BUTTON])
+        cg.add(var.set_raw_capture_clear_button(button_var))
+
     if CONF_ENERGY_COUNTER_ROLLOVER_SENSOR in config:
         bsensor_var = yield binary_sensor.new_binary_sensor(config[CONF_ENERGY_COUNTER_ROLLOVER_SENSOR])
         cg.add(var.set_energy_counter_rollover_sensor(bsensor_var))
@@ -1565,12 +1641,8 @@ def to_code(config):
 
     # Set Fahrenheit compatibility mode (cast int to FahrenheitMode enum)
     # The enum validator returns the integer value from FAHRENHEIT_MODES dict
-    fahrenheit_mode = config.get(CONF_FAHRENHEIT_SUPPORT_MODE)
-    # Ensure it's an integer (enum validator should already return int, but be explicit)
-    fahrenheit_value = (
-        int(fahrenheit_mode)
-        if isinstance(fahrenheit_mode, int)
-        else FAHRENHEIT_MODES.get(str(fahrenheit_mode).lower(), 0)
+    fahrenheit_value = _fahrenheit_mode_value(
+        config.get(CONF_FAHRENHEIT_SUPPORT_MODE)
     )
     mode_enum = cg.RawExpression(
         f"static_cast<esphome::FahrenheitMode>({fahrenheit_value})"
@@ -1578,6 +1650,36 @@ def to_code(config):
     cg.add(var.set_use_fahrenheit_support_mode(mode_enum))
 
     cg.add(var.set_msz_a24na_setpoint_table(config[CONF_MSZ_A24NA_SETPOINT_TABLE]))
+
+    if CONF_TEMPERATURE_TABLE_SELECT in config:
+        fahrenheit_value = _fahrenheit_mode_value(
+            config.get(CONF_FAHRENHEIT_SUPPORT_MODE)
+        )
+        if config[CONF_MSZ_A24NA_SETPOINT_TABLE]:
+            initial_option = "msz_a24na"
+        else:
+            initial_option = next(
+                (
+                    name
+                    for name, value in FAHRENHEIT_MODES.items()
+                    if value == fahrenheit_value and name in TEMPERATURE_TABLE_OPTIONS
+                ),
+                "disabled",
+            )
+        options = list(TEMPERATURE_TABLE_OPTIONS)
+        table_select_var = yield select.new_select(
+            config[CONF_TEMPERATURE_TABLE_SELECT], options=[]
+        )
+        options_vector = cg.RawExpression(
+            "std::vector<std::string>" + str(cg.safe_exp(options))
+        )
+        cg.add(
+            var.set_temperature_table_select(
+                table_select_var,
+                options_vector,
+                cg.safe_exp(initial_option),
+            )
+        )
 
     # --- TRAITEMENT POUR STAGE_SENSOR AVEC LA NOUVELLE OPTION ---
     if CONF_STAGE_SENSOR in config:

@@ -9,7 +9,7 @@ The tuned example is [`examples/msz-ay35vgk/msz-ay35vgk.yaml`](../examples/msz-a
 - Standard modes, fan speeds, vertical swing, and the `FULL` custom fan mode.
 - `NONE`, `BOOST`, `SLEEP`, and `ECO` presets via `supports.preset`. `AWAY` is deliberately omitted from this example. `SLEEP` drives the Mitsubishi NIGHT MODE bit; `BOOST` restores the saved mode, fan, and setpoint after `boost_duration` (15 minutes by default). If BOOST is entered while the unit is `OFF`, the unit returns to `OFF` when the timer expires or BOOST is exited; a manual temperature change during BOOST restores the pre-BOOST fan (keeping the new setpoint), a manual fan change restores the pre-BOOST setpoint (keeping the new fan), and selecting `OFF` cancels BOOST and stays `OFF`. The included `boost_duration_select` changes the duration from Home Assistant; changing it while BOOST is active restarts the countdown.
 - `night_mode_switch`, disabled by default in Home Assistant. Enable it after you confirm the `0x42` packet changes when you toggle it.
-- Diagnostic entities, disabled by default: defrost, error code, runtime hours, input power, kWh, stage, sub-mode, auto sub-mode, outside air temperature, and compressor frequency. The example also enables the communication health entities (`communication_connected`, `last_status_age`, `invalid_frame_count`, `response_timeout_count`, `queue_rejection_count`) so raw-log verification can be correlated with missed responses. `connection_state_sensor` reports the full connection FSM state (`BOOT`, `WAIT_WIFI`, `WAIT_GRACE`, `CONNECTING`, `CONNECTED`, `DISCONNECTED`) alongside the handshake binary sensor; `disabled_requests_sensor` and `unacked_write_count` are included but disabled by default. The `boost_remaining_sensor` / `boost_remaining_time_sensor` pair shows the active BOOST countdown.
+- Diagnostic entities, disabled by default: defrost, error code, runtime hours, input power, kWh, stage, sub-mode, auto sub-mode, outside air temperature, and compressor frequency. The example also enables the communication health entities (`communication_connected`, `last_status_age`, `invalid_frame_count`, `response_timeout_count`, `queue_rejection_count`) so raw-log verification can be correlated with missed responses. `connection_state_sensor` reports the full connection FSM state (`BOOT`, `WAIT_WIFI`, `WAIT_GRACE`, `CONNECTING`, `CONNECTED`, `DISCONNECTED`) alongside the handshake binary sensor; `disabled_requests_sensor` and `unacked_write_count` are included but disabled by default. `unacked_write_count` increments when a SET is not ACKed within `write_ack_timeout` (3s by default) or is superseded by a newer SET. The `boost_remaining_sensor` / `boost_remaining_time_sensor` pair shows the active BOOST countdown. `supports.restore_presets` is left off, and the rolling raw capture entities and `temperature_table_select` are not enabled by default.
 
 `dual_setpoint` is deliberately `false`. The AY units generally use one hardware setpoint; the dual setpoint option creates a synthetic HEAT_COOL band and is not needed for normal AY operation. If you enable it for an experiment, `HEAT_COOL` must also be present in `supports.mode`; validation rejects it otherwise.
 
@@ -24,6 +24,9 @@ Do not enable these on `MSZ-AY35VGK` without model-specific evidence:
 - `air_purifier_switch` — purifier support has only been observed on VGKP models.
 - `isee_sensor` and `airflow_control_select` — 3D i-See is not evidenced on this model. The airflow select also requires `isee_sensor`, so it is rejected without one.
 - `lossnay: true`, `msz_a24na_setpoint_table: true`, `target_humidity_sensor`, `supports.vane_type: split_vertical` (now rejected by config validation), and `supports.horizontal_vane_mode` with non-standard options.
+- `temperature_table_select` — the A24NA/Fahrenheit conversion tables are not relevant to this AY setup, so the select is not exposed.
+- `raw_capture_sensor`, `raw_capture_clear_button`, and non-default `capture_max_entries` — enable only while investigating raw `0x62` payloads; see below.
+- `supports.restore_presets` — opt-in preset persistence is left off until the restore behaviour has been verified on this unit.
 - `hardware_settings` writes. Read-only investigation is fine; writing unknown function codes can switch some units off.
 
 ## Raw-log verification
@@ -62,6 +65,21 @@ Use these checks one feature at a time:
 | `outside_air_temperature_sensor` | `0x03` responses | Payload byte 5 is a plausible encoded temperature. VGKP evidence does not guarantee this on VGK. |
 | Vertical vane | `0x02` settings responses | Vane byte changes after a vane command and matches the physical vane. |
 
+For a focused view of the raw `0x62` payloads, temporarily uncomment the rolling capture block in the tuned example (it is commented out by default):
+
+```yaml
+    capture_max_entries: 16
+    raw_capture_sensor:
+      name: "Raw 0x62 capture"
+      entity_category: diagnostic
+      disabled_by_default: true
+    raw_capture_clear_button:
+      name: "Clear raw capture"
+      disabled_by_default: true
+```
+
+`capture_max_entries` keeps up to 16 (allowed range `1`–`64`) recent payloads and the button clears the history between tests. Remove the block after verification so the capture entities are not exposed in normal use.
+
 If an entity never produces a state after several complete cycles, leave it disabled rather than exposing an empty or misleading entity. Return logging to `INFO` after verification; `DEBUG` frame logging adds load to the ESP.
 
 ## Preset checks
@@ -73,6 +91,8 @@ If an entity never produces a state after several complete cycles, leave it disa
 5. Select `ECO` or `NONE`. Confirm the night-mode bit is cleared and the switch entity follows it.
 
 To verify BOOST from `OFF`, turn the unit off, select `BOOST`, and confirm the unit returns to `OFF` when the timer expires or BOOST is exited. A manual temperature change during BOOST should restore the pre-BOOST fan while keeping the new setpoint; a manual fan change should restore the pre-BOOST setpoint while keeping the new fan. Selecting `OFF` should cancel BOOST and stay `OFF`.
+
+If you later enable `supports.restore_presets`, repeat the BOOST check across a reboot/OTA: the preset state should return, but the countdown restarts with the full `boost_duration` rather than the remaining time. The tuned example leaves this opt-in off.
 
 ## Building
 
