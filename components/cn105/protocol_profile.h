@@ -26,6 +26,10 @@ class Cn105ProtocolProfile {
     virtual void reset() {}
     virtual const char* mode_setting(const char* setting) const = 0;
     virtual const char* fan_setting(const char* setting) const = 0;
+    virtual uint8_t minimum_payload_length(uint8_t code) const {
+        (void) code;
+        return 0;
+    }
     virtual const char* wide_vane_setting() { return nullptr; }
     virtual void decode_settings() = 0;
     virtual void decode_status() = 0;

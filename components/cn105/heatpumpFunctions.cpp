@@ -46,7 +46,11 @@ bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
             this->send_pending_functions_part2_();
         });
     } else {
-        this->enqueue_pending_write_(packet2, PACKET_LEN, true, PendingWriteKind::GENERAL, 0.0f);
+        if (!this->enqueue_pending_write_(packet2, PACKET_LEN, true,
+                                          PendingWriteKind::GENERAL, 0.0f)) {
+            return false;
+        }
+        this->schedule_pending_write_retry_();
         this->isGetFunctions_ = true;
     }
 

@@ -25,6 +25,11 @@ namespace esphome {
         uint32_t soft_timeout_ms;     // optional: skip forward on timeout without blocking cycle
         uint32_t interval_ms;         // Minimum time between requests for this specific code
         uint32_t last_request_time;   // Last time this request was sent (millis)
+        uint32_t last_response_time{ 0 };  // Last awaited response (millis)
+        uint32_t last_timeout_time{ 0 };   // Last soft/cycle timeout (millis)
+        uint32_t response_count{ 0 };
+        uint32_t timeout_count{ 0 };
+        bool last_event_timeout{ false };
         std::string timeout_name;     // unique scheduler name for soft-timeout
         const char* log_tag;          // Custom log tag (optional), defaults to LOG_CYCLE_TAG logic
 

@@ -13,7 +13,7 @@ struct CommonProtocol {
         heatpumpStatus status = previous;
         // 0x00/0x01 and any unencoded (<128) byte mean "no outside sensor".
         status.outsideAirTemperature = data[5] >= 128 ? (data[5] - 128) / 2.0f : NAN;
-        if (data[6] != 0) {
+        if (data[6] >= 0x80) {
             status.roomTemperature = (static_cast<int>(data[6]) - 128) / 2.0f;
         } else {
             const auto room = cn105_protocol::lookup_value_opt(ROOM_TEMP_MAP, ROOM_TEMP, 32, data[3]);

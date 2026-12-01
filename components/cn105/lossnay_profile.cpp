@@ -17,6 +17,12 @@ bool LossnayProfile::allow_operation(ProfileFeature feature) {
     return false;
 }
 
+uint8_t LossnayProfile::minimum_payload_length(uint8_t code) const {
+    // 0x09 uses data[8] for the actual AUTO mode, unlike the heat-pump profile.
+    if (code == 0x09) return 9;
+    return 0;
+}
+
 const char* LossnayProfile::mode_setting(const char* setting) const {
     const int index = cn105_protocol::lookup_index(LOSSNAY_MODE_MAP, 3, setting);
     if (index >= 0) return LOSSNAY_MODE_MAP[index];

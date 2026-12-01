@@ -461,17 +461,34 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
 
     @property
     def _source_unit(self) -> str:
-        """Return the temperature unit used by HA for climate state attributes.
+        """Return the temperature unit used by the source climate attributes.
 
-        Climate entities in HA do NOT expose 'unit_of_measurement' in their
-        state attributes (unlike sensor entities).  Instead, HA converts all
-        climate temperature values to match the user's configured unit system
-        before storing them in the state object.
-
-        Therefore the reliable way to know what unit the source values are in
-        is to read the HA instance's unit system.
+        Prefer the source entity's own `temperature_unit` attribute when the
+        integration exposes it. Fall back to the HA unit system only when the
+        source does not advertise a unit; that keeps both Celsius and
+        Fahrenheit sources from being converted twice.
         """
+        if self._source_state:
+            raw = self._source_state.attributes.get("temperature_unit")
+            if raw is not None:
+                unit = str(getattr(raw, "value", raw)).strip().lower()
+                if unit in ("°f", "f", "fahrenheit"):
+                    return UnitOfTemperature.FAHRENHEIT
+                if unit in ("°c", "c", "celsius"):
+                    return UnitOfTemperature.CELSIUS
         return self.hass.config.units.temperature_unit
+
+    def _helper_f_to_c(self, val: Optional[float]) -> Optional[float]:
+        """Coordinator helper values are documented in °F; normalize to °C."""
+        if val is None:
+            return None
+        return (val - 32.0) * 5.0 / 9.0
+
+    def _c_to_helper_f(self, val: Optional[float]) -> Optional[float]:
+        """Convert a HA/HomeKit Celsius target to the coordinator's °F helper."""
+        if val is None:
+            return None
+        return val * 9.0 / 5.0 + 32.0
 
     def _normalize_temp(self, val: Optional[float]) -> Optional[float]:
         """Convert a source temperature to °C if the source advertises °F.
@@ -531,7 +548,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         # comfort target helper (NOT the firmware 'temperature', which is None while idling).
         if self._cst:
             val = self._helper_float(self._target_helper)
-            return self._normalize_temp(val) if val is not None else None
+            return self._helper_f_to_c(val) if val is not None else None
 
         if not self._source_state:
             return None
@@ -740,8 +757,8 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
             t_c = kwargs.get("temperature")
             if t_c is None:
                 return
-            # HA sends °C (our declared unit); convert to °F integer for the helper.
-            t = round(self._denormalize_temp(t_c))
+            # HA sends °C (our declared unit); convert to the coordinator's °F helper.
+            t = round(self._c_to_helper_f(t_c))
             await self.hass.services.async_call(
                 "input_number", "set_value",
                 {"entity_id": self._target_helper, "value": t}, blocking=True,
@@ -1065,16 +1082,16 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
     def min_temp(self) -> float:
         """Return the minimum temperature, normalised to °C."""
         if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("min_temp", 7)
-            )
-        return 7
+            raw = self._source_state.attributes.get("min_temp")
+            if raw is not None:
+                return self._normalize_temp(raw)
+        return 7.0
 
     @property
     def max_temp(self) -> float:
         """Return the maximum temperature, normalised to °C."""
         if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("max_temp", 35)
-            )
-        return 35
+            raw = self._source_state.attributes.get("max_temp")
+            if raw is not None:
+                return self._normalize_temp(raw)
+        return 35.0

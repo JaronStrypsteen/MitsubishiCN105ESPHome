@@ -76,8 +76,12 @@ HELPFUL_MESSAGE = re.compile(
 
 
 def assert_invalid(config: dict[str, Any], *needles: str) -> str:
+    # Keep the minimal base (id/uart_id/update_interval) so the component's
+    # dependency validators run instead of failing on a missing entity id first.
+    merged = copy.deepcopy(BASE_CONFIG)
+    merged.update(copy.deepcopy(config))
     with pytest.raises(cv.Invalid) as excinfo:
-        climate.CONFIG_SCHEMA(config)
+        climate.CONFIG_SCHEMA(merged)
     message = str(excinfo.value)
     for needle in needles:
         assert needle.lower() in message.lower(), f"{needle!r} missing from: {message}"
@@ -165,6 +169,11 @@ def test_capture_max_entries_rejects_out_of_range(entries: int) -> None:
 def test_temperature_table_select_is_accepted() -> None:
     validated = validate(temperature_table_select={"name": "Temperature table"})
     assert "temperature_table_select" in validated
+
+
+def test_request_diagnostics_sensor_is_accepted() -> None:
+    validated = validate(request_diagnostics_sensor={"name": "Request diagnostics"})
+    assert "request_diagnostics_sensor" in validated
 
 
 def test_restore_presets_is_accepted_under_supports() -> None:

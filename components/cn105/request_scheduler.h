@@ -83,8 +83,14 @@ namespace esphome {
         /** Re-enable requests disabled by temporary soft failures (after reconnect/handshake). */
         void reenable_temporary_failures();
 
+        /** Clear per-cycle awaiting flags after a cycle timeout or reconnect. */
+        void reset_cycle();
+
         /** Comma-separated list of temporarily disabled request codes, or "none". */
         std::string disabled_requests() const;
+
+        /** Compact per-request state for diagnostics: code, last event age, failures. */
+        std::string diagnostics(uint32_t now_ms) const;
 
         /**
          * @brief Bypass the interval timer of a request by its code
@@ -144,7 +150,6 @@ namespace esphome {
 
     private:
         std::vector<InfoRequest> requests_;         // Requests queue
-        int current_request_index_;                 // Index of the current request
         SendCallback send_callback_;                // Callback to send a packet
         TimeoutCallback timeout_callback_;          // Callback to manage timeouts
         TerminateCallback terminate_callback_;      // Callback to end a cycle

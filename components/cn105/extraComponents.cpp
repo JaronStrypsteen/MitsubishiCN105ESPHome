@@ -37,14 +37,6 @@ uint32_t parse_boost_duration_option(const std::string& value) {
 }  // namespace
 
 
-void CN105Climate::generateExtraComponents() {
-    /*this->iSee_sensor = new binary_sensor::BinarySensor();
-    this->iSee_sensor->set_name("iSee sensor");
-    this->iSee_sensor->publish_initial_state(false);
-    App.register_binary_sensor(this->iSee_sensor);*/
-
-}
-
 void CN105Climate::set_vertical_vane_select(
     VaneOrientationSelect* vertical_vane_select) {
 

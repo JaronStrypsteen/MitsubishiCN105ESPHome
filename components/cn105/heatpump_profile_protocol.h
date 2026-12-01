@@ -273,7 +273,7 @@ struct HeatPumpProtocol {
                                     bool& encoding_b, bool& encoding_b_latched) {
         if (special_table) return cn105_protocol::decode_msz_a24na_setpoint(data[5]);
         if (data[11] == 0x80) return previous;
-        if (data[11] != 0x00) {
+        if (data[11] >= 0x80) {
             encoding_b = true;
             encoding_b_latched = true;
             return static_cast<float>(data[11] - 128) / 2.0f;

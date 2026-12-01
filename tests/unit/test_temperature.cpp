@@ -2,7 +2,10 @@
 /// Deps: cn105_types.h (tables TEMP/TEMP_MAP), esphome_stubs.h
 #include <gtest/gtest.h>
 #include "esphome_stubs.h"
+#include "cn105_protocol.h"
 #include "cn105_types.h"
+
+using namespace cn105_protocol;
 
 // Standalone reimplementation of lookup for TEMP_MAP
 static int lookupByteMapValue_int(const int valuesMap[], const uint8_t byteMap[],
@@ -76,6 +79,11 @@ TEST(TemperatureDecodeTest, EncodingB_0xBE_Returns31_0_Max) {
     uint8_t data11 = 0xBE;
     float temp = (float)(data11 - 128) / 2.0f;
     EXPECT_FLOAT_EQ(temp, 31.0f);
+}
+
+TEST(TemperatureDecodeTest, LowNonZeroByteFallsBackToEncodingA) {
+    // 0x01 is noise, not encoding B's -63.5 °C. Use the encoding-A value.
+    EXPECT_FLOAT_EQ(decode_temperature(0x05, 0x01, 10), 15.0f);
 }
 
 // ========================================================

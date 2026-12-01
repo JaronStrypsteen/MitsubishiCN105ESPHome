@@ -1,7 +1,6 @@
 #include "cn105.h"
 
 #include <cmath>
-#include <map>
 
 using namespace esphome;
 
@@ -232,12 +231,17 @@ void CN105Climate::updateSuccess() {
 
 void CN105Climate::processCommand() {
     switch (this->parser_.command()) {
-    case 0x61:  /* last update was successful */
+    case 0x61: {  /* last update was successful */
         this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(), LOG_ACK);
         this->lastResponseMs = CUSTOM_MILLIS;
-        this->awaiting_write_ack_ = false;
+        const uint8_t expired =
+            this->set_ack_tracker_.ack_oldest(CUSTOM_MILLIS, this->write_ack_timeout_ms_);
+        for (uint8_t i = 0; i < expired; ++i) {
+            this->increment_unacked_writes();
+        }
         this->updateSuccess();
         break;
+    }
 
     case 0x62: {  /* packet contains data (room °C, settings, timer, status, or functions...)*/
         const int payload_len = this->parser_.data_length();
@@ -268,6 +272,8 @@ void CN105Climate::processCommand() {
         case 0x42: min_len = 4;  break;  // HVAC options, up to data[3]
         default: break;                   // unknown codes are still logged downstream
         }
+        const int profile_min = static_cast<int>(this->profile_->minimum_payload_length(code));
+        if (profile_min > min_len) min_len = profile_min;
         if (payload_len < min_len) {
             ESP_LOGW("Decoder", "Ignoring short 0x62 payload 0x%02X: got %d bytes, need >=%d",
                      code, payload_len, min_len);
@@ -311,6 +317,7 @@ void CN105Climate::handleConnectionSuccess() {
     this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(), LOG_CONN_TAG);
     this->lastResponseMs = CUSTOM_MILLIS;
     this->setHeatpumpConnected(true);
+    this->scheduler_.reset_cycle();
     this->scheduler_.reenable_temporary_failures();
     this->publish_disabled_requests_();
     this->loopCycle.lastCompleteCycleMs = CUSTOM_MILLIS;

@@ -113,6 +113,7 @@ bool CN105Climate::processModeChange(const esphome::climate::ClimateCall& call) 
         if (this->away_active_) {
             this->away_active_ = false;
             this->preset = climate::CLIMATE_PRESET_NONE;
+            this->clear_preset_state_();
         }
     }
 
@@ -455,6 +456,12 @@ void CN105Climate::restore_preset_state_() {
         this->change_preset_(climate::CLIMATE_PRESET_AWAY);
     }
 
+    // change_preset_() applies the restored values locally. Mark them dirty so
+    // the first connected loop actually sends them to the heat pump; otherwise
+    // wantedSettings.temperature remains set but hasChanged=false and
+    // apply_received_settings() ignores the unit's real setpoint indefinitely.
+    this->markWantedSettingsPending();
+    this->save_setpoint_state_();
     this->publish_state();
 }
 
@@ -548,6 +555,10 @@ void CN105Climate::restorePreBoostState_() {
     this->cancel_interval("boost_countdown");
     this->update_boost_remaining_(0);
     this->preset = climate::CLIMATE_PRESET_NONE;
+    // This path is also used by the BOOST timeout, which does not go through
+    // change_preset_(); clear the snapshot so an expired BOOST cannot return
+    // after the next reboot.
+    this->clear_preset_state_();
 
     if (this->pre_boost_mode_ == climate::CLIMATE_MODE_OFF) {
         this->mode = climate::CLIMATE_MODE_OFF;

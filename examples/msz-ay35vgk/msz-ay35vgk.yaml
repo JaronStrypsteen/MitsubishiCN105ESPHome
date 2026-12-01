@@ -132,6 +132,10 @@ climate:
       name: "Disabled requests"
       entity_category: diagnostic
       disabled_by_default: true
+    request_diagnostics_sensor:
+      name: "Request diagnostics"
+      entity_category: diagnostic
+      disabled_by_default: true
     unacked_write_count:
       name: "Unacked writes"
       entity_category: diagnostic

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "mocks/scheduler/cn105.h"
@@ -115,4 +116,31 @@ TEST(SchedulerLateResponse, UnknownResponseCodeIsIgnored) {
     EXPECT_EQ(h.scheduler.process_response(0x99, &h.climate),
               RequestScheduler::ResponseResult::NONE);
     EXPECT_TRUE(h.sent.empty());
+}
+
+TEST(SchedulerLateResponse, DiagnosticsReportAwaitedResponseAndNextWait) {
+    SchedulerHarness h;
+    h.status.awaiting = true;
+    h.scheduler.register_request(h.status);
+    h.scheduler.register_request(h.next);
+
+    const auto result = h.scheduler.process_response(0x06, &h.climate);
+    ASSERT_EQ(result, RequestScheduler::ResponseResult::AWAITED);
+
+    const std::string diag = h.scheduler.diagnostics(2000);
+    EXPECT_NE(diag.find("0x06:ok"), std::string::npos) << diag;
+    EXPECT_NE(diag.find("0x09:wait"), std::string::npos) << diag;
+}
+
+TEST(SchedulerLateResponse, ResetCycleClearsAwaitingFlags) {
+    SchedulerHarness h;
+    h.status.awaiting = true;
+    h.scheduler.register_request(h.status);
+    h.scheduler.register_request(h.next);
+
+    EXPECT_NE(h.scheduler.diagnostics(1000).find("0x06:wait"), std::string::npos);
+    h.scheduler.reset_cycle();
+    const std::string diag = h.scheduler.diagnostics(1000);
+    EXPECT_EQ(diag.find("0x06:wait"), std::string::npos) << diag;
+    EXPECT_NE(diag.find("0x06:new"), std::string::npos) << diag;
 }

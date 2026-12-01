@@ -61,6 +61,8 @@ add_executable(cn105_tests
     test_scheduler_failure_kinds.cpp
     test_pending_write_queue.cpp
     test_persisted_preset_state.cpp
+    test_raw_capture_format.cpp
+    test_set_ack_tracker.cpp
     test_protocol.cpp
     test_localization.cpp
     test_dual_setpoint_recenter.cpp

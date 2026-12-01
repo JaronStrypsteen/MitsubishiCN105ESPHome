@@ -36,6 +36,8 @@
 #include "cycle_management.h"
 #include "pending_write_queue.h"
 #include "persisted_preset_state.h"
+#include "raw_capture_format.h"
+#include "set_ack_tracker.h"
 #include "temperature_table_select.h"
 #include <vector>
 #include <map>
@@ -187,6 +189,7 @@ namespace esphome {
         void set_resync_count_sensor(sensor::Sensor* s) { this->resync_count_sensor_ = s; }
         void set_unacked_write_count_sensor(sensor::Sensor* s) { this->unacked_write_count_sensor_ = s; }
         void set_disabled_requests_sensor(text_sensor::TextSensor* s) { this->disabled_requests_sensor_ = s; }
+        void set_request_diagnostics_sensor(text_sensor::TextSensor* s) { this->request_diagnostics_sensor_ = s; }
         void set_raw_capture_sensor(text_sensor::TextSensor* s) { this->raw_capture_sensor_ = s; }
         void set_raw_capture_clear_button(FunctionsButton* button) {
             this->raw_capture_clear_button_ = button;
@@ -225,6 +228,7 @@ namespace esphome {
         void update_communication_diagnostics();
         void publish_connection_state_();
         void publish_disabled_requests_();
+        void publish_request_diagnostics_();
         void publish_raw_payload_(uint8_t code);
         void append_raw_capture_(uint8_t code);
         void clear_raw_capture_();
@@ -345,6 +349,7 @@ namespace esphome {
         sensor::Sensor* resync_count_sensor_{ nullptr };
         sensor::Sensor* unacked_write_count_sensor_{ nullptr };
         text_sensor::TextSensor* disabled_requests_sensor_{ nullptr };
+        text_sensor::TextSensor* request_diagnostics_sensor_{ nullptr };
         text_sensor::TextSensor* raw_02_sensor_{ nullptr };
         text_sensor::TextSensor* raw_05_sensor_{ nullptr };
         text_sensor::TextSensor* raw_06_sensor_{ nullptr };
@@ -364,11 +369,11 @@ namespace esphome {
         bool has_status_report_{ false };
         uint32_t last_status_ms_{ 0 };
         uint32_t last_status_age_publish_ms_{ 0 };
+        uint32_t last_request_diagnostics_publish_ms_{ 0 };
         uint32_t last_raw_publish_ms_[256]{};
         bool energy_counter_initialized_{ false };
         uint16_t last_energy_counter_{ 0 };
-        bool awaiting_write_ack_{ false };
-        uint32_t awaiting_write_ack_ms_{ 0 };
+        SetAckTracker set_ack_tracker_;
         uint32_t write_ack_timeout_ms_{ 3000 };
         GPIOPin* level_shifter_enable_pin_{ nullptr };
         bool native_five_speed_fan_{ false };
@@ -457,8 +462,6 @@ namespace esphome {
         float get_setup_priority() const override {
             return setup_priority::AFTER_WIFI;  // Configurez ce composant après le WiFi
         }
-
-        void generateExtraComponents();
 
         void setup() override;
         void loop() override;
@@ -683,8 +686,7 @@ namespace esphome {
         bool write_packet_now_(uint8_t* packet, int length);
         bool enqueue_pending_write_(const uint8_t* packet, int length, bool checkIsActive,
                                     PendingWriteKind kind, float value);
-        bool dequeue_pending_write_(PendingWrite& out);
-        bool requeue_pending_write_(const PendingWrite& entry);
+        void schedule_pending_write_retry_();
         void expire_pending_write_(const PendingWrite& entry);
         void finish_write_(PendingWriteKind kind, float value, uint32_t generation);
         void prepareInfoPacket(uint8_t* packet, int length);
@@ -747,27 +749,27 @@ namespace esphome {
         volatile uint8_t wantedSettingsLockDepth = 0;
 #endif
 
-        unsigned long lastResponseMs;
+        unsigned long lastResponseMs{ 0 };
 
 
-        uint32_t remote_temp_timeout_;
+        uint32_t remote_temp_timeout_{ 0xFFFFFFFFU };
         uint32_t remote_temp_keepalive_interval_ms_ = DEFAULT_REMOTE_TEMP_KEEPALIVE_INTERVAL_MS;
         bool remote_temp_keepalive_active_ = false;
         uint32_t last_remote_temp_send_ms_ = 0;      // Timestamp of last remote temp packet sent
         float last_remote_temp_sent_ = 0;            // Last remote temp value actually sent (for change detection)
         uint8_t remote_temp_debounce_skip_count_ = 0;   // Counter for consecutive debounce skips
         bool remote_temp_heartbeat_warning_shown_ = false;  // Avoid spamming the warning
-        uint32_t debounce_delay_;
+        uint32_t debounce_delay_{ 100 };
 
         int tx_pin_ = -1;
         int rx_pin_ = -1;
 
-        unsigned long lastSend;
-        unsigned long lastConnectRqTimeMs;
-        unsigned long lastReconnectTimeMs;
+        unsigned long lastSend{ 0 };
+        unsigned long lastConnectRqTimeMs{ 0 };
+        unsigned long lastReconnectTimeMs{ 0 };
 
         cn105_protocol::FrameParser parser_;     // UART frame assembler (Phase 3A)
-        uint8_t* data;
+        uint8_t* data{ nullptr };
 
         // All fields are default-initialized via heatpumpStatus struct defaults (NAN, false, etc.)
         heatpumpStatus currentStatus{};
@@ -790,9 +792,6 @@ namespace esphome {
         uint8_t pending_functions_part2_packet_[PACKET_LEN]{};
         bool has_pending_functions_part2_{ false };
         uint32_t boost_duration_ms_{ 15U * 60U * 1000U };
-#ifndef USE_ESP32
-        bool emulate_mutex_pending_{ false };
-#endif
 
         std::map<uint8_t, std::string> error_code_translations_;
 

@@ -72,6 +72,7 @@ void CN105Climate::setup() {
     this->has_status_report_ = false;
     this->last_status_ms_ = CUSTOM_MILLIS;
     this->last_status_age_publish_ms_ = CUSTOM_MILLIS;
+    this->last_request_diagnostics_publish_ms_ = CUSTOM_MILLIS;
 
     // Register info requests here to ensure all dependencies (like hardware_settings) are ready
     this->registerInfoRequests();
@@ -142,7 +143,11 @@ void CN105Climate::loop() {
         }
     } else {
         if (this->loopCycle.isCycleRunning()) {                         // if we are running an update cycle
-            this->loopCycle.checkTimeout(this->update_interval_);
+            if (this->loopCycle.checkTimeout(this->update_interval_)) {
+                // Drop stale request flags so a late response cannot advance
+                // the next cycle before its request was actually sent.
+                this->scheduler_.reset_cycle();
+            }
         } else { // we are not running a cycle
             if (this->loopCycle.hasUpdateIntervalPassed(this->get_update_interval())) {
                 if (this->isGetFunctions_) {
@@ -251,9 +256,11 @@ void CN105Climate::dump_config() {
     ESP_LOGCONFIG(TAG, "  Bootstrap Delay: %" PRIu32 " ms", this->conn_bootstrap_delay_ms_);
     ESP_LOGCONFIG(TAG, "  Connection Timeout: %" PRIu32 " ms", this->connection_timeout_ms_);
     ESP_LOGCONFIG(TAG, "  Reconnect Interval: %" PRIu32 " ms", this->reconnect_interval_ms_);
+    ESP_LOGCONFIG(TAG, "  Write ACK Timeout: %" PRIu32 " ms", this->write_ack_timeout_ms_);
     ESP_LOGCONFIG(TAG, "  Installer Mode: %s", YESNO(this->installer_mode_));
     ESP_LOGCONFIG(TAG, "  Dual Setpoint: %s (restore=%s)",
                   YESNO(this->supports_dual_setpoint_), YESNO(this->restore_setpoints_));
+    ESP_LOGCONFIG(TAG, "  Restore Presets: %s", YESNO(this->restore_presets_));
     ESP_LOGCONFIG(TAG, "  Native 5-Speed Fan: %s", YESNO(this->native_five_speed_fan_));
     ESP_LOGCONFIG(TAG, "  Power Unit is BTU: %s", YESNO(this->power_unit_is_btu_));
     ESP_LOGCONFIG(TAG, "  MSZ-A24NA Setpoint Table: %s", YESNO(this->use_msz_a24na_setpoint_table_));
@@ -273,6 +280,7 @@ void CN105Climate::dump_config() {
     ESP_LOGCONFIG(TAG, "  Coil Drying: enabled=%s, duration=%" PRIu32 " s, fan=%s, vane=%s",
                   YESNO(this->coil_drying_enabled_), this->coil_drying_duration_s_,
                   this->coil_drying_fan_speed_.c_str(), this->coil_drying_vane_.c_str());
+    ESP_LOGCONFIG(TAG, "  Raw Capture Entries: %u", static_cast<unsigned>(this->raw_capture_max_entries_));
 
     LOG_BINARY_SENSOR("  ", "Connection Status", this->connection_sensor_);
     LOG_BINARY_SENSOR("  ", "i-See", this->iSee_sensor_);
@@ -316,6 +324,8 @@ void CN105Climate::dump_config() {
     LOG_TEXT_SENSOR("  ", "Remote Temp Source Info", this->remote_temp_source_info_sensor_);
     LOG_TEXT_SENSOR("  ", "Connection State", this->connection_state_sensor_);
     LOG_TEXT_SENSOR("  ", "Disabled Requests", this->disabled_requests_sensor_);
+    LOG_TEXT_SENSOR("  ", "Request Diagnostics", this->request_diagnostics_sensor_);
+    LOG_TEXT_SENSOR("  ", "Raw Capture", this->raw_capture_sensor_);
     LOG_TEXT_SENSOR("  ", "Raw 02", this->raw_02_sensor_);
     LOG_TEXT_SENSOR("  ", "Raw 05", this->raw_05_sensor_);
     LOG_TEXT_SENSOR("  ", "Raw 06", this->raw_06_sensor_);
@@ -328,6 +338,7 @@ void CN105Climate::dump_config() {
     LOG_SELECT("  ", "Horizontal Vane", this->horizontal_vane_select_);
     LOG_SELECT("  ", "Airflow Control", this->airflow_control_select_);
     LOG_SELECT("  ", "Boost Duration", this->boost_duration_select_);
+    LOG_SELECT("  ", "Temperature Table", this->temperature_table_select_);
 
     LOG_SWITCH("  ", "Air Purifier", this->air_purifier_switch_);
     LOG_SWITCH("  ", "Night Mode", this->night_mode_switch_);
@@ -337,6 +348,7 @@ void CN105Climate::dump_config() {
 
     LOG_BUTTON("  ", "Functions Get", this->Functions_get_button_);
     LOG_BUTTON("  ", "Functions Set", this->Functions_set_button_);
+    LOG_BUTTON("  ", "Raw Capture Clear", this->raw_capture_clear_button_);
     LOG_NUMBER("  ", "Functions Set Code", this->Functions_set_code_);
     LOG_NUMBER("  ", "Functions Set Value", this->Functions_set_value_);
 }

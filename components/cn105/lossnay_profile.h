@@ -9,6 +9,7 @@ class LossnayProfile final : public Cn105ProtocolProfile {
     using Cn105ProtocolProfile::Cn105ProtocolProfile;
     uint8_t id() const override { return LOSSNAY_PROFILE; }
     const char* name() const override { return "Lossnay"; }
+    uint8_t minimum_payload_length(uint8_t code) const override;
     bool supports(ProfileFeature feature) const override { return LossnayProtocol::supports(feature); }
     bool allow_operation(ProfileFeature feature) override;
     bool accepts_handshake(uint8_t command, uint8_t profile) const override {

@@ -10,8 +10,7 @@ RequestScheduler::RequestScheduler(
     TimeoutCallback timeout_callback,
     TerminateCallback terminate_callback,
     ContextCallback context_callback
-) : current_request_index_(-1),
-send_callback_(send_callback),
+) : send_callback_(send_callback),
 timeout_callback_(timeout_callback),
 terminate_callback_(terminate_callback),
 context_callback_(context_callback) {}
@@ -22,7 +21,6 @@ void RequestScheduler::register_request(InfoRequest& req) {
 
 void RequestScheduler::clear_requests() {
     requests_.clear();
-    current_request_index_ = -1;
 }
 
 void RequestScheduler::disable_request(uint8_t code) {
@@ -59,6 +57,12 @@ void RequestScheduler::reenable_temporary_failures() {
     }
 }
 
+void RequestScheduler::reset_cycle() {
+    for (auto& req : requests_) {
+        req.awaiting = false;
+    }
+}
+
 std::string RequestScheduler::disabled_requests() const {
     std::string out;
     for (const auto& req : requests_) {
@@ -68,6 +72,37 @@ std::string RequestScheduler::disabled_requests() const {
             std::snprintf(buf, sizeof(buf), "0x%02X", req.code);
             out += buf;
         }
+    }
+    return out.empty() ? std::string("none") : out;
+}
+
+std::string RequestScheduler::diagnostics(uint32_t now_ms) const {
+    std::string out;
+    for (const auto& req : this->requests_) {
+        if (!out.empty()) out += ' ';
+        char buf[48];
+        const bool timed_out = req.last_event_timeout;
+        if (req.disabled) {
+            std::snprintf(buf, sizeof(buf), "0x%02X:off/%lu",
+                          req.code, static_cast<unsigned long>(req.timeout_count));
+        } else if (req.awaiting) {
+            std::snprintf(buf, sizeof(buf), "0x%02X:wait",
+                          req.code);
+        } else if (timed_out) {
+            const unsigned long age_s =
+                static_cast<unsigned long>((now_ms - req.last_timeout_time) / 1000U);
+            std::snprintf(buf, sizeof(buf), "0x%02X:to%lus/%lu",
+                          req.code, age_s, static_cast<unsigned long>(req.timeout_count));
+        } else if (req.response_count != 0) {
+            const unsigned long age_s =
+                static_cast<unsigned long>((now_ms - req.last_response_time) / 1000U);
+            std::snprintf(buf, sizeof(buf), "0x%02X:ok%lus/%lu",
+                          req.code, age_s, static_cast<unsigned long>(req.timeout_count));
+        } else {
+            std::snprintf(buf, sizeof(buf), "0x%02X:new",
+                          req.code);
+        }
+        out += buf;
     }
     return out.empty() ? std::string("none") : out;
 }
@@ -130,6 +165,9 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
                     if (r.code == code_copy && r.awaiting) {
                         r.awaiting = false;
                         r.failures++;
+                        r.timeout_count++;
+                        r.last_timeout_time = CUSTOM_MILLIS;
+                        r.last_event_timeout = true;
                         if (ctx != nullptr) {
                             ctx->increment_response_timeouts();
                         }
@@ -148,7 +186,6 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
                 });
         }
 
-        current_request_index_ = static_cast<int>(i);
         return;
     }
 }
@@ -167,6 +204,9 @@ void RequestScheduler::mark_response_seen(uint8_t code, CN105Climate* context) {
             }
             req.awaiting = false;
             req.failures = 0;
+            req.last_response_time = CUSTOM_MILLIS;
+            req.response_count++;
+            req.last_event_timeout = false;
             ESP_LOGD(LOG_CYCLE_TAG, "Received %s <0x%02X>", req.description, req.code);
 
             // Call the onResponse callback if present and if the context is available

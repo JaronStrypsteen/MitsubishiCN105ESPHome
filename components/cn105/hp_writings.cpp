@@ -180,31 +180,6 @@ bool CN105Climate::enqueue_pending_write_(const uint8_t* packet, int length, boo
     return true;
 }
 
-bool CN105Climate::dequeue_pending_write_(PendingWrite& out) {
-    if (this->pending_write_count_ == 0) return false;
-    out = this->pending_writes_[0];
-    for (uint8_t i = 1; i < this->pending_write_count_; ++i) {
-        this->pending_writes_[i - 1] = this->pending_writes_[i];
-    }
-    --this->pending_write_count_;
-    this->pending_writes_[this->pending_write_count_] = PendingWrite{};
-    return true;
-}
-
-bool CN105Climate::requeue_pending_write_(const PendingWrite& entry) {
-    if (this->pending_write_count_ >= MAX_PENDING_WRITES) {
-        ESP_LOGE(TAG, "Pending write queue full while restoring a deferred packet");
-        this->increment_queue_rejections();
-        return false;
-    }
-    for (uint8_t i = this->pending_write_count_; i > 0; --i) {
-        this->pending_writes_[i] = this->pending_writes_[i - 1];
-    }
-    this->pending_writes_[0] = entry;
-    ++this->pending_write_count_;
-    return true;
-}
-
 void CN105Climate::expire_pending_write_(const PendingWrite& entry) {
     WantedStateGuard guard(*this);
     ESP_LOGW(TAG, "Deferred %s write expired after %" PRIu32 " ms; restoring reported state (no blind retry)",
@@ -261,11 +236,11 @@ bool CN105Climate::write_packet_now_(uint8_t* packet, int length) {
     // Track set-packet ACKs (0x41). Info requests and connect handshakes have
     // their own response/timeout semantics.
     if (length > 1 && packet[1] == 0x41) {
-        if (this->awaiting_write_ack_) {
+        const uint8_t superseded =
+            this->set_ack_tracker_.mark_sent(CUSTOM_MILLIS, this->write_ack_timeout_ms_);
+        for (uint8_t i = 0; i < superseded; ++i) {
             this->increment_unacked_writes();
         }
-        this->awaiting_write_ack_ = true;
-        this->awaiting_write_ack_ms_ = CUSTOM_MILLIS;
     }
 
     // Prevent sending wantedSettings too soon after writing for example the remote temperature update packet
@@ -275,7 +250,7 @@ bool CN105Climate::write_packet_now_(uint8_t* packet, int length) {
 
 bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
                                PendingWriteKind kind, float value) {
-    if (length <= 0 || length > PACKET_LEN) {
+    if (packet == nullptr || length <= 0 || length > PACKET_LEN) {
         ESP_LOGE(TAG, "Packet length %d is invalid (PACKET_LEN %d), dropping.", length, PACKET_LEN);
         this->increment_queue_rejections();
         return false;
@@ -283,7 +258,19 @@ bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
 
     if ((this->isUARTReady_()) &&
         (this->isHeatpumpConnectionActive() || (!checkIsActive))) {
-        return this->write_packet_now_(packet, length);
+        if (this->write_packet_now_(packet, length)) {
+            return true;
+        }
+        // A failed immediate write must not leave the caller believing the
+        // packet was either sent or queued. Keep the packet for the deferred
+        // retry path, then report "not written now".
+        ESP_LOGW(TAG, "Immediate UART write failed; queueing packet for retry");
+        this->increment_retransmissions();
+        if (!this->enqueue_pending_write_(packet, length, checkIsActive, kind, value)) {
+            return false;
+        }
+        this->schedule_pending_write_retry_();
+        return false;
     }
 
     ESP_LOGW(TAG, "could not write as asked, because UART is not connected");
@@ -298,9 +285,13 @@ bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive,
     if (!this->enqueue_pending_write_(packet, length, checkIsActive, kind, value)) {
         return false;
     }
+    this->schedule_pending_write_retry_();
+    return false;
+}
+
+void CN105Climate::schedule_pending_write_retry_() {
     this->cancel_timeout("write");
     this->set_timeout("write", PENDING_WRITE_RETRY_MS, [this]() { this->try_write_pending_packet(); });
-    return false;
 }
 
 void CN105Climate::finish_write_(PendingWriteKind kind, float value, uint32_t generation) {
@@ -397,9 +388,7 @@ void CN105Climate::try_write_pending_packet() {
     }
 
     if (this->pending_write_count_ > 0) {
-        this->cancel_timeout("write");
-        this->set_timeout("write", PENDING_WRITE_RETRY_MS,
-                          [this]() { this->try_write_pending_packet(); });
+        this->schedule_pending_write_retry_();
     }
 }
 

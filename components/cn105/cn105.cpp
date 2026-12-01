@@ -8,10 +8,6 @@
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#ifdef USE_ESP_IDF
-#include "esphome/components/uart/uart_component_esp_idf.h"
-#define CN105_HAS_IDF_UART 1
-#endif
 #endif
 
 using namespace esphome;
@@ -94,7 +90,6 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
     this->coil_drying_sensor_ = nullptr;
 
     this->remote_temp_timeout_ = 4294967295;    // uint32_t max
-    this->generateExtraComponents();
     this->loopCycle.init();
     this->wantedSettings.resetSettings();
     this->wantedRunStates.resetSettings();
@@ -379,6 +374,11 @@ void CN105Climate::setupUART() {
     this->setHeatpumpConnected(false);
     // isUARTConnected_ replaced by state_ (set to CONNECTING after successful config below)
 
+    if (this->parent_->get_baud_rate() != 2400) {
+        ESP_LOGW(LOG_CONN_TAG,
+                 "CN105 expects 2400 baud, but UART is configured for %" PRIu32 " baud",
+                 this->parent_->get_baud_rate());
+    }
     if (this->parent_->get_data_bits() == 8 &&
         this->parent_->get_parity() == uart::UART_CONFIG_PARITY_EVEN &&
         this->parent_->get_stop_bits() == 1) {
@@ -467,26 +467,25 @@ bool CN105Climate::isHeatpumpConnectionActive() {
 
 void CN105Climate::force_low_level_uart_reinit() {
 #ifdef USE_ESP32
-    // Low layer reset: reconfigure user control by UARTComponent
-#ifdef CN105_HAS_IDF_UART
-    // ESPHome skips the logger's UART when assigning ports, so ask for the real one.
-    // IDFUARTComponent exists only on ESP-IDF; ESP32 Arduino must keep the index fallback.
-    const uart_port_t port = static_cast<uart_port_t>(
-        static_cast<uart::IDFUARTComponent*>(this->parent_)->get_hw_serial_number());
-#else
-    const uart_port_t port = (this->uart_port_ == 1) ? UART_NUM_1 :
-#ifdef UART_NUM_2
-    (this->uart_port_ == 2) ? UART_NUM_2 :
-#endif
-        UART_NUM_0;
-#endif
+    // Low layer reset: reconfigure user control by UARTComponent.
+    // Prefer the explicit YAML/index mapping; never cast the generic UARTDevice
+    // parent to a concrete IDF implementation (that is undefined behavior if a
+    // different UART backend is linked).
+    int port_number = this->uart_port_;
+    if (port_number < 0) {
+        ESP_LOGW(TAG, "UART port index is unknown; low-level reinit will use UART0");
+        port_number = 0;
+    }
+    const uart_port_t port = static_cast<uart_port_t>(port_number);
 
     ESP_LOGI(TAG, "Forcing low-level UART reinit on port %d (tx=%d, rx=%d)", (int)port, this->tx_pin_, this->rx_pin_);
 
     // IMPORTANT: do not delete/reinstall the driver here to avoid conflict with UARTComponent
-    // We reconfigure in-place and sanitize the GPIOs
-    if (this->tx_pin_ >= 0) gpio_reset_pin((gpio_num_t)this->tx_pin_);
-    if (this->rx_pin_ >= 0) gpio_reset_pin((gpio_num_t)this->rx_pin_);
+    // We reconfigure in-place and sanitize only pins that are explicitly known.
+    const bool tx_known = this->tx_pin_ >= 0;
+    const bool rx_known = this->rx_pin_ >= 0;
+    if (tx_known) gpio_reset_pin((gpio_num_t)this->tx_pin_);
+    if (rx_known) gpio_reset_pin((gpio_num_t)this->rx_pin_);
     CUSTOM_DELAY(2);
 
     // Settings SERIAL_8E1 @ 2400 bauds (values ​​from the UARTComponent config)
@@ -500,16 +499,20 @@ void CN105Climate::force_low_level_uart_reinit() {
 
     uart_param_config(port, &cfg);
 
-    // Reconfigure the pins if known; otherwise GPIO1/2 (Atom S3 yaml)
-    int tx = (this->tx_pin_ >= 0) ? this->tx_pin_ : 1;
-    int rx = (this->rx_pin_ >= 0) ? this->rx_pin_ : 2;
-    esp_err_t pin_err = uart_set_pin(port, (gpio_num_t)tx, (gpio_num_t)rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    if (pin_err != ESP_OK) {
-        ESP_LOGE(TAG, "uart_set_pin failed: %s", esp_err_to_name(pin_err));
+    if (tx_known || rx_known) {
+        const int tx = tx_known ? this->tx_pin_ : UART_PIN_NO_CHANGE;
+        const int rx = rx_known ? this->rx_pin_ : UART_PIN_NO_CHANGE;
+        esp_err_t pin_err = uart_set_pin(port, (gpio_num_t)tx, (gpio_num_t)rx,
+                                         UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+        if (pin_err != ESP_OK) {
+            ESP_LOGE(TAG, "uart_set_pin failed: %s", esp_err_to_name(pin_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "TX/RX pins are unknown; keeping the existing UART pin assignment");
     }
 
     // RX idle high: ensure a pull-up (useful at low bitrates/8E1)
-    if (this->rx_pin_ >= 0) {
+    if (rx_known) {
         gpio_set_pull_mode((gpio_num_t)this->rx_pin_, GPIO_PULLUP_ONLY);
     }
 
@@ -618,6 +621,15 @@ void CN105Climate::publish_disabled_requests_() {
     publish_text_if_changed(this->disabled_requests_sensor_, this->scheduler_.disabled_requests());
 }
 
+void CN105Climate::publish_request_diagnostics_() {
+    if (this->request_diagnostics_sensor_ == nullptr) return;
+    const uint32_t now = CUSTOM_MILLIS;
+    if ((now - this->last_request_diagnostics_publish_ms_) < 1000U) return;
+    this->last_request_diagnostics_publish_ms_ = now;
+    publish_text_if_changed(this->request_diagnostics_sensor_,
+                            this->scheduler_.diagnostics(now));
+}
+
 void CN105Climate::record_energy_counter_(uint16_t value) {
     if (this->energy_counter_rollover_sensor_ == nullptr) {
         this->last_energy_counter_ = value;
@@ -664,16 +676,7 @@ void CN105Climate::append_raw_capture_(uint8_t code) {
     if (this->raw_capture_sensor_ == nullptr) return;
 
     const int len = this->parser_.data_length();
-    char header[16];
-    std::snprintf(header, sizeof(header), "0x62 0x%02X:", code);
-
-    std::string entry = header;
-    char byte_buf[4];
-    for (int i = 0; i < len; ++i) {
-        std::snprintf(byte_buf, sizeof(byte_buf), "%02X", this->data[i]);
-        entry += ' ';
-        entry += byte_buf;
-    }
+    std::string entry = format_raw_capture_entry(CUSTOM_MILLIS, code, this->data, len);
 
     this->raw_capture_entries_.push_back(std::move(entry));
     while (this->raw_capture_entries_.size() > this->raw_capture_max_entries_) {
@@ -701,9 +704,8 @@ void CN105Climate::note_status_report() {
 
 void CN105Climate::update_communication_diagnostics() {
     const uint32_t now = CUSTOM_MILLIS;
-    if (this->awaiting_write_ack_ &&
-        (now - this->awaiting_write_ack_ms_) > this->write_ack_timeout_ms_) {
-        this->awaiting_write_ack_ = false;
+    const uint8_t expired = this->set_ack_tracker_.expire(now, this->write_ack_timeout_ms_);
+    for (uint8_t i = 0; i < expired; ++i) {
         this->increment_unacked_writes();
     }
 
@@ -727,4 +729,5 @@ void CN105Climate::update_communication_diagnostics() {
         this->last_status_age_publish_ms_ = now;
     }
     this->publish_disabled_requests_();
+    this->publish_request_diagnostics_();
 }

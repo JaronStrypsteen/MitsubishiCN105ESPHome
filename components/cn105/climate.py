@@ -3,7 +3,6 @@ import logging
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
-from esphome.components.uptime.sensor import UptimeSecondsSensor
 
 from esphome.components import (
     climate,
@@ -14,21 +13,17 @@ from esphome.components import (
     switch,
     binary_sensor,
     text_sensor,
-    uptime,
     number,
 )
 from esphome.components.uart import UARTParityOptions
 
 from esphome.const import (
     CONF_ID,
-    CONF_NAME,
-    CONF_ICON,
     CONF_UPDATE_INTERVAL,
     CONF_MODE,
     CONF_FAN_MODE,
     CONF_SWING_MODE,
     CONF_UART_ID,
-    CONF_ENTITY_CATEGORY,
     ENTITY_CATEGORY_DIAGNOSTIC,
     ENTITY_CATEGORY_CONFIG,
     DEVICE_CLASS_HUMIDITY,
@@ -38,8 +33,6 @@ from esphome.const import (
     DEVICE_CLASS_DURATION,
     CONF_TX_PIN,
     CONF_RX_PIN,
-    CONF_PLATFORM,
-    CONF_INTERNAL,
     DEVICE_CLASS_FREQUENCY,
     DEVICE_CLASS_POWER,
     DEVICE_CLASS_ENERGY,
@@ -50,12 +43,6 @@ from esphome.const import (
     UNIT_CELSIUS,
     UNIT_HOUR,
     STATE_CLASS_MEASUREMENT,
-)
-from esphome.components.sensor import (
-    CONF_UNIT_OF_MEASUREMENT as SENSOR_CONF_UNIT_OF_MEASUREMENT,
-    CONF_ACCURACY_DECIMALS as SENSOR_CONF_ACCURACY_DECIMALS,
-    CONF_DEVICE_CLASS as SENSOR_CONF_DEVICE_CLASS,
-    CONF_STATE_CLASS as SENSOR_CONF_STATE_CLASS,
 )
 from esphome.core import CORE, coroutine
 
@@ -316,6 +303,7 @@ CONF_PARTIAL_FRAME_TIMEOUT_COUNT_SENSOR = "partial_frame_timeout_count"
 CONF_RESYNC_COUNT_SENSOR = "resync_count"
 CONF_UNACKED_WRITE_COUNT_SENSOR = "unacked_write_count"
 CONF_DISABLED_REQUESTS_SENSOR = "disabled_requests_sensor"
+CONF_REQUEST_DIAGNOSTICS_SENSOR = "request_diagnostics_sensor"
 CONF_CONNECTION_TIMEOUT = "connection_timeout"
 CONF_RECONNECT_INTERVAL = "reconnect_interval"
 CONF_WRITE_ACK_TIMEOUT = "write_ack_timeout"
@@ -699,14 +687,6 @@ def validate_config_dependencies(config):
             "supports.preset: BOOST requires FULL in supports.custom_fan_mode"
         )
 
-    if "FULL" not in custom_fans and any(p for p in presets if p != "NONE"):
-        # If custom fan modes are empty, BOOST cannot exist; also enforce the explicit rule:
-        # supports.custom_fan_mode: [] requires presets restricted without BOOST.
-        if "BOOST" in presets:
-            raise cv.Invalid(
-                "supports.custom_fan_mode: [] requires supports.preset to not include BOOST"
-            )
-
     # Persisting preset state is meaningless when only NONE is advertised.
     # Lossnay has its own explicit rejection below, so let that error win.
     if (
@@ -1087,6 +1067,12 @@ CONFIG_SCHEMA = (
             ),
             cv.Optional(CONF_DISABLED_REQUESTS_SENSOR): text_sensor.text_sensor_schema(
                 icon="mdi:list-status",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(
+                CONF_REQUEST_DIAGNOSTICS_SENSOR
+            ): text_sensor.text_sensor_schema(
+                icon="mdi:format-list-bulleted",
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             cv.Optional(CONF_CONNECTION_STATE_SENSOR): text_sensor.text_sensor_schema(
@@ -1587,6 +1573,12 @@ def to_code(config):
     if CONF_DISABLED_REQUESTS_SENSOR in config:
         tsensor_var = yield text_sensor.new_text_sensor(config[CONF_DISABLED_REQUESTS_SENSOR])
         cg.add(var.set_disabled_requests_sensor(tsensor_var))
+
+    if CONF_REQUEST_DIAGNOSTICS_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(
+            config[CONF_REQUEST_DIAGNOSTICS_SENSOR]
+        )
+        cg.add(var.set_request_diagnostics_sensor(tsensor_var))
 
     if CONF_CONNECTION_STATE_SENSOR in config:
         tsensor_var = yield text_sensor.new_text_sensor(config[CONF_CONNECTION_STATE_SENSOR])

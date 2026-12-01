@@ -48,7 +48,10 @@ inline uint8_t checksum(const uint8_t* bytes, int len) {
 /// @param offset  Additive offset for encoding A (10 for room temp, use TEMP_MAP for settings)
 /// @return        Decoded temperature in °C as a float.
 inline float decode_temperature(uint8_t enc_a, uint8_t enc_b, int offset = 10) {
-    if (enc_b != 0) {
+    // Encoding B is 0x80..0xBE (0..31 °C). Low nonzero values are noise, not
+    // negative temperatures; fall through to encoding A instead of latching a
+    // nonsensical -63.5 °C reading.
+    if (enc_b >= 0x80) {
         return static_cast<float>(enc_b - 128) / 2.0f;
     }
     return static_cast<float>(enc_a) + static_cast<float>(offset);

@@ -20,12 +20,14 @@ The benefits include fully local control over your heat pump system, without rel
 - **Four climate presets**: `BOOST` (full capacity + `FULL` fan for `boost_duration`, 15 minutes by default, with a runtime `boost_duration_select`), `SLEEP` (quiet fan + night mode), `ECO` (low fan, night mode cleared), and `AWAY` (freeze protection at `away_temperature` with automatic restore). `BOOST` restores the mode it started from, including `OFF`; see [Climate presets](#climate-presets).
 - **Native five-speed fan** support for units with Quiet + 1..4 steps via `native_five_speed_fan`.
 - **Hardware timer diagnostics** (`timer_mode_sensor`, `on_timer_sensor`, `off_timer_sensor` and the set/remaining-minute sensors) and post-cooling **coil drying** (`coil_drying_switch`, `coil_drying_sensor`).
-- **Communication diagnostics**: connection-state FSM text sensor, data-link health plus timeout/resync/queue counters, and throttled raw `0x62` payload text sensors (`raw_02_sensor`, `raw_05_sensor`, `raw_06_sensor`, `raw_09_sensor`, `raw_42_sensor`) for reverse-engineering unknown bytes.
+- **Communication diagnostics**: connection-state FSM text sensor, data-link health plus timeout/resync/queue counters, per-request `request_diagnostics_sensor`, and throttled raw `0x62` payload text sensors (`raw_02_sensor`, `raw_05_sensor`, `raw_06_sensor`, `raw_09_sensor`, `raw_42_sensor`) for reverse-engineering unknown bytes.
 - **Scheduler recovery**: priority-ordered deferred writes with newest-generation coalescing, and INFO requests temporarily disabled after soft timeouts that are re-enabled after a successful handshake/reconnect.
 - Fahrenheit compatibility using Mitsubishi's "creative" conversion tables (`standard`, `alt`, `msz_a24na`) and the `msz_a24na_setpoint_table` byte mapping, keeping Home Assistant and external thermostats in sync. Thanks [@ams2990](https://github.com/ams2990), [@dsstewa](https://github.com/dsstewa), and [@GraphicHealer](https://github.com/GraphicHealer)!
 - Additional entities for supported units: vane orientation (full SwiCago map), compressor frequency, i-see sensor, input power, outdoor temperature, and diagnostic sensors for AUTO-mode behavior.
 - Enhanced, non-blocking UART communication: byte-by-byte reads and writes in `loop()` with command stacking and no delays in the ESPHome loop, a limitation of the original [SwiCago library](https://github.com/SwiCago/HeatPump).
 - Extensive logging with granular log tags for troubleshooting and development, plus Lossnay heat recovery ventilation support.
+
+See [CHANGELOG.md](CHANGELOG.md) for release-by-release changes and [docs/releasing.md](docs/releasing.md) for the release process.
 
 ### Retained Features
 
@@ -489,7 +491,7 @@ climate:
 | `connection_state_sensor` | `text_sensor` | Publishes the full connection FSM state: `BOOT`, `WAIT_WIFI`, `WAIT_GRACE`, `CONNECTING`, `CONNECTED`, or `DISCONNECTED`. Complements `connection_status_sensor`. |
 | `boost_duration_select` | `select` | Runtime BOOST duration selector with preset minute options. |
 | `temperature_table_select` | `select` | Runtime conversion-table selector (`disabled`, `standard`, `alt`, `msz_a24na`); changes apply to subsequent conversions. See [Advanced / hidden options](#advanced--hidden-options). |
-| `raw_capture_sensor` | `text_sensor` | Rolling capture of raw `0x62` payloads (hex), bounded by `capture_max_entries`. Keep disabled unless reverse-engineering a unit. |
+| `raw_capture_sensor` | `text_sensor` | Rolling capture of raw `0x62` payloads with a millisecond timestamp (`+1234ms 0x62 0x02: ...`), bounded by `capture_max_entries`. Keep disabled unless reverse-engineering a unit. |
 | `raw_capture_clear_button` | `button` | Clears the rolling raw capture history exposed by `raw_capture_sensor`. |
 | `boost_remaining_sensor` / `boost_remaining_time_sensor` | `sensor` / `text_sensor` | Remaining `BOOST` time in seconds or formatted `Xm YYs`. |
 | `hp_uptime_connection_sensor` | `sensor` | Seconds since the current CN105 connection was established; resets to `0` while disconnected (polling sensor, default `60s`). |
@@ -504,6 +506,7 @@ climate:
 | `response_timeout_count` | `sensor` | Count of INFO soft timeouts only; it is no longer incremented together with `packet_drop_sensor`. |
 | `partial_frame_timeout_count` / `resync_count` / `unacked_write_count` | `sensor` | Recovery counters: partial-frame timeouts, UART resyncs, and `unacked_write_count` SETs that were not ACKed within `write_ack_timeout` (3s by default) or were superseded by a newer SET. |
 | `disabled_requests_sensor` | `text_sensor` | Comma-separated INFO request codes temporarily disabled after repeated soft timeouts (e.g. `0x04,0x42`), or `none`. Permanently unsupported requests are not listed. |
+| `request_diagnostics_sensor` | `text_sensor` | Compact per-request state: `0x06:ok3s/0`, `0x42:wait`, `0x04:to5s/2`, or `0x20:off/3`. Useful when a single response code stalls or keeps timing out. |
 | `queue_rejection_count` | `sensor` | Count of deferred writes rejected because the bounded queue was full or the packet was invalid. |
 | `raw_02_sensor` / `raw_05_sensor` / `raw_06_sensor` / `raw_09_sensor` / `raw_42_sensor` | `text_sensor` | Throttled (~1s) hex dumps of the raw `0x62` payload for that response code, for reverse-engineering unknown bytes. Keep these disabled unless you are investigating a unit. |
 | `energy_counter_rollover_sensor` | `binary_sensor` | `true` when the `0x06` energy counter decreases between reports (rollover or unknown counter width). |
@@ -539,6 +542,8 @@ climate:
       name: Connection State
     disabled_requests_sensor:
       name: Disabled Requests
+    request_diagnostics_sensor:
+      name: Request Diagnostics
     unacked_write_count:
       name: Unacked Writes
     queue_rejection_count:

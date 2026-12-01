@@ -372,21 +372,10 @@ int CN105Climate::lookupByteMapValue(const int valuesMap[], const uint8_t byteMa
 
 #ifndef USE_ESP32
 /**
- * This methode emulates the esp32 lock_guard feature with a boolean variable
+ * This methode emulates the esp32 lock_guard feature with a depth counter.
  *
-*/
+ */
 namespace {
-class BooleanMutexGuard {
-  public:
-    explicit BooleanMutexGuard(volatile bool& flag) : flag_(flag) { flag_ = true; }
-    ~BooleanMutexGuard() { flag_ = false; }
-    BooleanMutexGuard(const BooleanMutexGuard&) = delete;
-    BooleanMutexGuard& operator=(const BooleanMutexGuard&) = delete;
-
-  private:
-    volatile bool& flag_;
-};
-
 class DepthMutexGuard {
   public:
     explicit DepthMutexGuard(volatile uint8_t& depth) : depth_(depth) {
@@ -427,11 +416,9 @@ void CN105Climate::emulateMutex(const char* retryName, std::function<void()>&& f
     *retry = [this, timeout_name, weak_retry, callback](uint8_t retry_count, uint32_t delay_ms) {
         if (this->wantedSettingsLockDepth > 0) {
             if (retry_count >= 10) {
-                this->emulate_mutex_pending_ = false;
                 ESP_LOGW(timeout_name.c_str(), "mutex still locked after 10 retries; dropping deferred work");
                 return;
             }
-            this->emulate_mutex_pending_ = true;
             ESP_LOGI(timeout_name.c_str(), "mutex locked, deferring...");
             const uint32_t next_delay_ms = delay_ms + delay_ms / 5;
             if (auto self = weak_retry.lock()) {
@@ -443,7 +430,6 @@ void CN105Climate::emulateMutex(const char* retryName, std::function<void()>&& f
             return;
         }
 
-        this->emulate_mutex_pending_ = false;
         DepthMutexGuard guard(this->wantedSettingsLockDepth);
         ESP_LOGD(timeout_name.c_str(), "lock acquired");
         (*callback)();
